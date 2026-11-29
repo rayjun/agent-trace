@@ -9,6 +9,7 @@ import shlex
 import sqlite3
 import subprocess
 import sys
+from threading import Thread
 from typing import Any
 
 from rich.text import Text
@@ -635,7 +636,7 @@ class RepositoryScreen(ModalScreen[Evidence | None]):
         if not self.continue_task or not review or not check or not check["configured"]:
             self.notify("Select a check defined in .agenttrace-review.json", severity="warning")
             return
-        if self._check_process and self._check_process.poll() is None:
+        if check["state"] == "running" or (self._check_process and self._check_process.poll() is None):
             self.notify("A check is already running", severity="warning")
             return
         if self.expected_task:
@@ -656,6 +657,7 @@ class RepositoryScreen(ModalScreen[Evidence | None]):
         except OSError as exc:
             self.notify(sane(str(exc)), severity="error")
             return
+        Thread(target=self._check_process.wait, name="agenttrace-check-reaper", daemon=True).start()
         self.notify(f"Running {check['name']} · safe to close this popup")
 
     async def action_repair(self) -> None:

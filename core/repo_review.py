@@ -1,6 +1,7 @@
 """Repository review and explicitly recorded local verification."""
 from __future__ import annotations
 
+from contextlib import closing, contextmanager
 from dataclasses import asdict
 from hashlib import sha256
 import json
@@ -9,8 +10,9 @@ from pathlib import Path
 import re
 import shlex
 import signal
+import sqlite3
 import subprocess
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, Iterator
 
 from core import query
 from core.review import _informational, _snapshot, session_history
@@ -29,7 +31,7 @@ LABEL = {
     "missing": "Required checks are missing",
     "stale": "Check evidence is out of date",
     "unknown": "Check result is unknown",
-    "running": "Check completion has not been recorded",
+    "running": "A check is running",
     "unverified": "Choose which checks this change requires",
 }
 
@@ -69,6 +71,52 @@ def _valid_argv(args: Any) -> bool:
 
 def _argv_digest(argv: list[str]) -> str:
     return sha256(json.dumps(argv, ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
+
+
+class CheckAlreadyRunning(ValueError):
+    """Another recorder owns this check."""
+
+
+def _check_lock_path(store: TraceStore, root: Path, name: str) -> Path:
+    db = store.path.resolve()
+    if db.parent.is_relative_to(root):
+        # Keep lock files with platform data for custom in-tree indexes.
+        directory = _common.platform_dir() / "review-locks"
+    else:
+        directory = db.parent / "review-locks"
+    key = sha256(b"\0".join((os.fsencode(db), os.fsencode(root), name.encode()))).hexdigest()
+    return directory / key
+
+
+@contextmanager
+def _check_slot(path: Path, *, timeout: float = 0) -> Iterator[None]:
+    # The lock uses a separate file. Its open transaction cannot block trace
+    # indexing or review queries against the archive.
+    try:
+        conn = sqlite3.connect(path, timeout=timeout)
+    except sqlite3.Error as exc:
+        raise GitReviewError("Could not open the review check lock") from exc
+    with closing(conn):
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+        except sqlite3.Error as exc:
+            if getattr(exc, "sqlite_errorname", "").startswith("SQLITE_BUSY") or str(exc) == "database is locked":
+                raise CheckAlreadyRunning("This check is already running in this worktree") from exc
+            raise GitReviewError("Could not acquire the review check lock") from exc
+        yield
+
+
+def _check_is_running(store: TraceStore, root: Path, name: str) -> bool:
+    path = _check_lock_path(store, root, name)
+    if path.is_file():
+        try:
+            with _check_slot(path):
+                return False
+        except CheckAlreadyRunning:
+            return True
+        except GitReviewError:
+            pass
+    return False
 
 
 def _related_sessions(store: TraceStore, root: Path, *, agent: str | None,
@@ -122,6 +170,9 @@ def _evidence(store: TraceStore, tree: Worktree, expected: dict[str, list[str]],
             argv is not None and _argv_digest(argv) != evidence["argv_digest"]
         ):
             state = "stale"
+        elif state == "running" and not _check_is_running(store, tree.root, name):
+            state = "unknown"
+            evidence["output"] = "The check ended before a result was recorded. Run it again to verify this snapshot."
         checks.append({
             **evidence, "argv": json.loads(evidence["argv"]), "required": required,
             "configured": argv is not None,
@@ -225,6 +276,15 @@ def record_check(store: TraceStore, root: Path, name: str, argv: list[str], *,
                  session: str | None = None, agent: str | None = None,
                  terminal: BinaryIO | None = None) -> dict[str, Any]:
     _check_name(name)
+    root = root.resolve()
+    path = _check_lock_path(store, root, name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _check_slot(path, timeout=.15):
+        return _record_check(store, root, name, argv, session=session, agent=agent, terminal=terminal)
+
+
+def _record_check(store: TraceStore, root: Path, name: str, argv: list[str], *,
+                  session: str | None, agent: str | None, terminal: BinaryIO | None) -> dict[str, Any]:
     configured = _configuration(root).get(name)
     argv = argv or configured or []
     if not _valid_argv(argv):

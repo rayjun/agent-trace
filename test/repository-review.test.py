@@ -9,6 +9,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import threading
+import time
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -133,6 +134,50 @@ class RepositoryTests(unittest.TestCase):
             record_check(self.store, self.root, "tests", ["pytest", "--version"])
         with self.assertRaises(ValueError):
             record_check(self.store, self.root, "tests", ["sh", "-c", "exit 0"])
+
+    def test_check_has_one_owner_across_processes(self):
+        ready, release = (self.store.path.parent / name for name in ("ready", "release"))
+        runner = ("from pathlib import Path\n"
+                  "import sys, time\n"
+                  "Path(sys.argv[1]).touch()\n"
+                  "while not Path(sys.argv[2]).exists():\n"
+                  "    time.sleep(.02)\n")
+        command = [sys.executable, str(ROOT / "cli/agenttrace.py"), "check", "--db", str(self.store.path),
+                   "tests", "--", sys.executable, "-c", runner, str(ready), str(release)]
+        with subprocess.Popen(command, cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as first:
+            try:
+                deadline = time.monotonic() + 5
+                while not ready.exists() and time.monotonic() < deadline:
+                    time.sleep(.02)
+                self.assertTrue(ready.exists())
+                self.assertEqual(repository_review(self.store, self.root, required=["tests"])["state"], "running")
+                duplicate = self.cli("check", "tests", "--", sys.executable, "-c", "raise SystemExit(0)")
+                self.assertEqual(duplicate.returncode, 2)
+                self.assertIn("already running", duplicate.stderr)
+                self.assertIsNone(first.poll())
+                self.assertEqual(self.store.one("SELECT COUNT(*) FROM review_check_runs")[0], 1)
+            finally:
+                release.touch()
+                try:
+                    out, err = first.communicate(timeout=8)
+                except subprocess.TimeoutExpired:
+                    first.kill()
+                    first.communicate()
+                    raise
+            self.assertEqual(first.returncode, 0, (out, err))
+        self.assertEqual(repository_review(self.store, self.root, required=["tests"])["state"], "passed")
+
+    def test_unfinished_record_becomes_unknown_and_can_be_retried(self):
+        argv = [sys.executable, "-c", "raise SystemExit(0)"]
+        run = record_check(self.store, self.root, "tests", argv)
+        with self.store.transaction():
+            self.store._conn().execute(
+                "UPDATE review_check_runs SET state='running', finished_at=NULL, exit_code=NULL WHERE id=?",
+                (run["id"],))
+        review = repository_review(self.store, self.root, required=["tests"])
+        self.assertEqual(review["state"], "unknown")
+        self.assertIn("before a result was recorded", review["checks"][0]["output"])
+        self.assertEqual(record_check(self.store, self.root, "tests", argv)["state"], "passed")
 
     def test_invalid_policy_preserves_diff_and_blocks_the_gate(self):
         (self.root / ".agenttrace-review.json").write_text("{")
