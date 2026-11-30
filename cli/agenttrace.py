@@ -703,6 +703,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_check.add_argument("--db", type=Path, default=None)
     p_check.add_argument("--session", help="associate this check with an indexed session in the worktree")
     p_check.add_argument("--agent", help="adapter when the session ID is ambiguous")
+    p_check.add_argument("--expect-checkout", help=argparse.SUPPRESS)
+    p_check.add_argument("--expect-snapshot", help=argparse.SUPPRESS)
+    p_check.add_argument("--expect-command", help=argparse.SUPPRESS)
     p_check.add_argument("name", help="check name")
     p_check.add_argument("command", nargs=argparse.REMAINDER, help="-- PROGRAM [ARG ...], or omit to use the configured check")
 
@@ -1275,7 +1278,7 @@ def _print_repository_review(review: dict) -> None:
 
 
 def cmd_check(args) -> int:
-    from core.repo_review import record_check
+    from core.repo_review import CheckExpectation, record_check
     from core.review_git import GitReviewError, repository_root
     from core.storage.sqlite_store import TraceStore
     from panel.text import sane
@@ -1294,8 +1297,14 @@ def cmd_check(args) -> int:
     db = args.db or Path(os.environ.get("AGENTTRACE_DB") or platform_dir() / "agenttrace.db")
     store = TraceStore(db.expanduser())
     try:
+        expectation = None
+        checkout, snapshot, argv_digest = args.expect_checkout, args.expect_snapshot, args.expect_command
+        if checkout or snapshot or argv_digest:
+            if not (checkout and snapshot and argv_digest):
+                raise ValueError("A guarded check requires the checkout, snapshot and command digest")
+            expectation = CheckExpectation(checkout, snapshot, argv_digest)
         result = record_check(store, root, args.name, command, session=args.session,
-                              agent=args.agent, terminal=getattr(sys.stderr, "buffer", None))
+                              agent=args.agent, terminal=getattr(sys.stderr, "buffer", None), expected=expectation)
         print(sane(f"{args.name} · {result['state']} · run #{result['id']}"))
         if result["detail"]:
             print(sane(result["detail"]), file=sys.stderr)

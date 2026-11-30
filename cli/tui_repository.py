@@ -22,7 +22,8 @@ from textual.widgets import Button, DataTable, Footer, Input, Static, TextArea
 from textual.worker import Worker
 
 from core.repo_review import repository_diff, repository_markdown
-from core.review_tasks import ACTIVITY_LABELS, TaskItem, next_task_action, task_review_state
+from core.review_git import checkout_identity
+from core.review_tasks import ACTIVITY_LABELS, TaskItem, checkout_key, next_task_action, task_review_state
 from herdr_review import PaneReview, herdr_request, task_source
 from panel.text import sane
 
@@ -188,7 +189,7 @@ class RepositoryScreen(ModalScreen[Evidence | None]):
         self.evidence: Evidence | None = None
         self.revision = 0
         self._worker: Worker | None = None
-        self.from_turn: str | None = None
+        self.history_start: tuple[str, str, str] | None = None
 
     def compose(self) -> ComposeResult:
         with Vertical(id="repo-main"):
@@ -244,22 +245,18 @@ class RepositoryScreen(ModalScreen[Evidence | None]):
         self._worker = self.run_worker(self._refresh(self.revision), group="repo-read",
                                        exclusive=True, exit_on_error=False)
 
-    async def _refresh(self, revision: int, *, session: str | None = None,
-                       agent: str | None = None) -> None:
+    async def _refresh(self, revision: int) -> None:
         try:
-            if self.continue_task and session is None:
-                session, agent = self.chosen_session or (None, None)
-            elif self.pane and session is None:
-                session, agent = self.chosen_session or (self.pane.session_id, self.pane.agent)
-                if session is None:
-                    agent = None
-            elif self.review and session is None and self.review["session_selected"]:
-                selected = self.review["selected"]
-                session, agent = selected["session_id"], selected["adapter_id"]
+            session, agent = self.chosen_session or (None, None)
+            from_turn = None
+            if self.history_start:
+                session, agent, from_turn = self.history_start
+            elif not session and self.pane and not self.continue_task and self.pane.session_id:
+                session, agent = self.pane.session_id, self.pane.agent
             options = {"auto_select_session": False, "allow_missing_session": True} if self.pane or self.continue_task else {}
             if self.continue_task:
                 options["include_task"] = True
-            review = await asyncio.to_thread(self.backend.repository, self.root, session, agent, self.from_turn,
+            review = await asyncio.to_thread(self.backend.repository, self.root, session, agent, from_turn,
                                              **options)
         except Exception as exc:
             if revision == self.revision and self.is_mounted:
@@ -446,15 +443,9 @@ class RepositoryScreen(ModalScreen[Evidence | None]):
             self._detail("\n".join(details))
         else:
             session = item["session"]
-            self.from_turn = None
-            if self.pane or self.continue_task:
-                self.chosen_session = (session["session_id"], session["adapter_id"])
-                self.action_refresh()
-            else:
-                self.revision += 1
-                self._worker = self.run_worker(
-                    self._refresh(self.revision, session=session["session_id"], agent=session["adapter_id"]),
-                    group="repo-read", exclusive=True, exit_on_error=False)
+            self.history_start = None
+            self.chosen_session = (session["session_id"], session["adapter_id"])
+            self.action_refresh()
 
     def _show_check(self, check: dict[str, Any]) -> None:
         self._detail(f"{check['name']} · {check['state']}\n"
@@ -487,13 +478,14 @@ class RepositoryScreen(ModalScreen[Evidence | None]):
             self.dismiss()
 
     def action_history_boundary(self) -> None:
-        if self.mode != "history" or not self.evidence or not self.evidence[2]:
+        if self.mode != "history" or not self.evidence:
             return
         agent, session, trace, _ = self.evidence
-        self.from_turn = None if self.from_turn == trace else trace
-        self.revision += 1
-        self._worker = self.run_worker(self._refresh(self.revision, session=session, agent=agent),
-                                       group="repo-read", exclusive=True, exit_on_error=False)
+        if not trace:
+            return
+        boundary = (session, agent, trace)
+        self.history_start = None if self.history_start == boundary else boundary
+        self.action_refresh()
 
     def action_handoff(self) -> None:
         if self.review:
@@ -501,21 +493,22 @@ class RepositoryScreen(ModalScreen[Evidence | None]):
             self.notify("Repository handoff copied")
 
     def action_copy_check(self) -> None:
-        table = self.query_one(DataTable)
-        items = self._items()
-        if self.mode != "checks" or not 0 <= table.cursor_row < len(items):
+        check = self._selected_check()
+        review = self.review
+        if not check or not review:
             return
-        check = items[table.cursor_row][1]
         command = ["agenttrace", "check", "--repo", str(self.root)]
-        if self.pane and self.review and (selected := self.review["selected"]):
+        if self.pane and (selected := review["selected"]):
             command += ["--agent", selected["adapter_id"], "--session", selected["session_id"]]
-        command.append(check["name"])
         # Only copy the application command for configured checks. Captured
         # arguments can be redacted, incomplete or no longer appropriate.
         if not check["configured"]:
             self.notify("Supply the intended command after -- in a shell")
             return
-        self.app.copy_to_clipboard(shlex.join(command))
+        arguments = self._guarded_check_arguments(review, check)
+        if arguments is None:
+            return
+        self.app.copy_to_clipboard(shlex.join([*command, *arguments, check["name"]]))
         self.notify("Check command copied")
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
@@ -591,7 +584,7 @@ class RepositoryScreen(ModalScreen[Evidence | None]):
                 return
             if await self._record_task_event(task, "archived", summary):
                 self.chosen_session = None
-                self.from_turn = None
+                self.history_start = None
                 if self.inbox_parent:
                     self.dismiss()
                 else:
@@ -630,6 +623,18 @@ class RepositoryScreen(ModalScreen[Evidence | None]):
         checks = self.review["checks"] if self.review and self.mode == "checks" else []
         return checks[row] if 0 <= row < len(checks) else None
 
+    def _guarded_check_arguments(self, review: dict[str, Any], check: dict[str, Any]) -> list[str] | None:
+        fingerprint = review["fingerprint"]
+        argv_digest = check.get("configured_argv_digest")
+        if not fingerprint or not argv_digest:
+            self.notify("Refresh from a verifiable worktree before running the check", severity="warning")
+            return None
+        return [
+            "--expect-checkout", checkout_key(review["branch"], review["head"]),
+            "--expect-snapshot", fingerprint,
+            "--expect-command", argv_digest,
+        ]
+
     async def action_run_check(self) -> None:
         check = self._selected_check()
         review = self.review
@@ -639,17 +644,24 @@ class RepositoryScreen(ModalScreen[Evidence | None]):
         if check["state"] == "running" or (self._check_process and self._check_process.poll() is None):
             self.notify("A check is already running", severity="warning")
             return
-        if self.expected_task:
-            try:
+        arguments = self._guarded_check_arguments(review, check)
+        if arguments is None:
+            return
+        try:
+            if self.expected_task:
                 await asyncio.to_thread(self.backend.resume_task, self.expected_task)
-            except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
-                self.notify(sane(str(exc)), severity="warning")
-                return
+            current = await asyncio.to_thread(checkout_identity, self.root)
+            if checkout_key(*current) != checkout_key(review["branch"], review["head"]):
+                raise ValueError("The checkout changed. Review the new checkout before running the check.")
+        except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+            self.notify(sane(str(exc)), severity="warning")
+            self.action_refresh()
+            return
         command = [sys.executable, str(Path(__file__).with_name("agenttrace.py")), "check",
                    "--db", str(self.backend.db.resolve()), "--repo", str(self.root)]
         if selected := review["selected"]:
             command += ["--agent", selected["adapter_id"], "--session", selected["session_id"]]
-        command.append(check["name"])
+        command.extend([*arguments, check["name"]])
         try:
             self._check_process = subprocess.Popen(command, cwd=self.root, stdin=subprocess.DEVNULL,
                                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

@@ -123,6 +123,37 @@ class RepositoryTests(unittest.TestCase):
         config.write_text(json.dumps({"checks": {"tests": tests, "lint": lint[:-1] + ["print('different')"]}}))
         self.assertEqual(repository_review(self.store, self.root)["state"], "stale")
 
+    def test_guarded_check_rejects_a_changed_checkout_snapshot_or_config(self):
+        config = self.root / ".agenttrace-review.json"
+        (self.root / ".gitignore").write_text(f"{config.name}\n")
+        config.write_text(json.dumps({"checks": {"tests": [sys.executable, "-c", "pass"]}}))
+        original = self.git("symbolic-ref", "--short", "HEAD").decode().strip()
+        review = repository_review(self.store, self.root)
+        command = ("check", "--expect-checkout", f"branch:{original}", "--expect-snapshot", review["fingerprint"],
+                   "--expect-command", review["checks"][0]["configured_argv_digest"], "tests")
+        result = self.cli(*command)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        self.git("checkout", "-qb", "other")
+        self.assertEqual(worktree(self.root).fingerprint, review["fingerprint"])
+        result = self.cli(*command)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("worktree changed", result.stderr)
+
+        self.git("checkout", "-q", original)
+        self.file.write_text("new worktree contents")
+        result = self.cli(*command)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("worktree changed", result.stderr)
+
+        self.git("restore", "profile.txt")
+        config.write_text(json.dumps({"checks": {"tests": [sys.executable, "-c", "raise SystemExit(9)"]}}))
+        self.assertEqual(worktree(self.root).fingerprint, review["fingerprint"])
+        result = self.cli(*command)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("configured check changed", result.stderr)
+        self.assertEqual(self.store.one("SELECT COUNT(*) FROM review_check_runs")[0], 1)
+
     def test_process_that_changes_the_snapshot_is_unknown(self):
         script = "from pathlib import Path; Path('profile.txt').write_text('changed during validation')"
         run = record_check(self.store, self.root, "tests", [sys.executable, "-c", script])
@@ -166,6 +197,43 @@ class RepositoryTests(unittest.TestCase):
                     raise
             self.assertEqual(first.returncode, 0, (out, err))
         self.assertEqual(repository_review(self.store, self.root, required=["tests"])["state"], "passed")
+
+    @unittest.skipUnless(os.name == "posix", "Requires inherited POSIX file locks")
+    def test_killed_recorder_keeps_check_locked_until_the_command_exits(self):
+        ready, release = (self.store.path.parent / name for name in ("ready", "release"))
+        runner = ("from pathlib import Path\n"
+                  "import sys, time\n"
+                  "Path(sys.argv[1]).touch()\n"
+                  "deadline = time.monotonic() + 15\n"
+                  "while not Path(sys.argv[2]).exists() and time.monotonic() < deadline:\n"
+                  "    time.sleep(.02)\n")
+        command = [sys.executable, str(ROOT / "cli/agenttrace.py"), "check", "--db", str(self.store.path),
+                   "tests", "--", sys.executable, "-c", runner, str(ready), str(release)]
+        with subprocess.Popen(command, cwd=self.root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as first:
+            try:
+                deadline = time.monotonic() + 5
+                while not ready.exists() and time.monotonic() < deadline:
+                    time.sleep(.02)
+                self.assertTrue(ready.exists())
+                first.kill()
+                first.wait(timeout=5)
+
+                self.assertEqual(repository_review(self.store, self.root, required=["tests"])["state"], "running")
+                duplicate = self.cli("check", "tests", "--", sys.executable, "-c", "pass")
+                self.assertEqual(duplicate.returncode, 2)
+                self.assertIn("already running", duplicate.stderr)
+                self.assertEqual(self.store.one("SELECT COUNT(*) FROM review_check_runs")[0], 1)
+            finally:
+                release.touch()
+
+        deadline = time.monotonic() + 5
+        state = repository_review(self.store, self.root, required=["tests"])["state"]
+        while state == "running" and time.monotonic() < deadline:
+            time.sleep(.02)
+            state = repository_review(self.store, self.root, required=["tests"])["state"]
+        self.assertEqual(state, "unknown")
+        retry = self.cli("check", "tests", "--", sys.executable, "-c", "pass")
+        self.assertEqual(retry.returncode, 0, retry.stderr)
 
     def test_unfinished_record_becomes_unknown_and_can_be_retried(self):
         argv = [sys.executable, "-c", "raise SystemExit(0)"]

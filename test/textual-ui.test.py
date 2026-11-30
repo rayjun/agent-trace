@@ -27,6 +27,96 @@ from textual.widgets import Button, DataTable, Input, Select, Static, TabbedCont
 
 
 class RepositoryUITests(unittest.IsolatedAsyncioTestCase):
+    async def test_workbench_refuses_check_after_switching_branches(self):
+        from tui_data import LocalBackend
+        from tui_repository import RepositoryScreen
+
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory).resolve()
+            root = parent / "repo"
+            subprocess.run(["git", "init", "-q", "-b", "main", root], check=True)
+            config = root / ".agenttrace-review.json"
+            config.write_text(json.dumps({"checks": {"tests": [sys.executable, "-c", "pass"]}}))
+            app = TraceApp(LocalBackend(parent / "review.db", [], index=False), repository=root,
+                           open_repository=True, continue_task=True)
+            async with app.run_test(size=(100, 34)) as pilot:
+                for _ in range(60):
+                    if isinstance(app.screen, RepositoryScreen) and app.screen.review:
+                        break
+                    await pilot.pause(.1)
+                screen = app.screen
+                self.assertIsInstance(screen, RepositoryScreen)
+                self.assertEqual(screen.review["branch"], "main")
+                await pilot.press("c")
+                subprocess.run(["git", "switch", "-qc", "other"], cwd=root, check=True)
+                config.write_text(json.dumps({"checks": {"tests": [sys.executable, "-c", "raise SystemExit(9)"]}}))
+                await pilot.press("v")
+                self.assertIsNone(screen._check_process)
+                await screen._worker.wait()
+                self.assertEqual(screen.review["branch"], "other")
+
+    async def test_history_start_survives_refresh_of_implicitly_bound_task_session(self):
+        from core.review_tasks import save_task
+        from core.schema.model import CanonicalEvent
+        from core.storage.sqlite_store import TraceStore
+        from tui_data import LocalBackend
+        from tui_repository import RepositoryScreen
+
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory).resolve()
+            root = parent / "repo"
+            subprocess.run(["git", "init", "-q", "-b", "main", root], check=True)
+            db = parent / "review.db"
+            store = TraceStore(db)
+            session = "saved-session"
+            try:
+                for minute, trace in enumerate(("earlier", "recent")):
+                    stamp = f"2026-11-20T00:0{minute}:00.000Z"
+                    self.assertTrue(store.ingest(CanonicalEvent(
+                        type="span_end", adapter_id="codex", session_id=session, trace_id=trace, ts=stamp,
+                        span_id=f"check-{trace}",
+                        span={"kind": "tool", "name": "exec_command", "status": "ok",
+                              "attributes": {"exit_code": 0, "cwd": str(root)}},
+                        resource={"cwd": str(root)},
+                    ).to_dict()))
+                    self.assertTrue(store.ingest(CanonicalEvent(
+                        type="event", adapter_id="codex", session_id=session, trace_id=trace, ts=stamp,
+                        event={"name": "user_prompt", "attributes": {"text": trace}},
+                    ).to_dict()))
+                store.refresh_projections()
+                save_task(store, root, "branch:main", "Review saved session", pane_id=None,
+                          terminal_id=None, agent="codex", session_id=session)
+            finally:
+                store.close()
+
+            app = TraceApp(LocalBackend(db, [], index=False), repository=root, open_repository=True,
+                           continue_task=True)
+            async with app.run_test(size=(100, 34)) as pilot:
+                async def wait_for_refresh():
+                    for _ in range(60):
+                        screen = app.screen
+                        if isinstance(screen, RepositoryScreen) and screen._worker and screen._worker.is_finished:
+                            self.assertNotIn("Review unavailable", str(screen.query_one("#repo-result", Static).render()))
+                            return screen
+                        await pilot.pause(.1)
+                    self.fail("The task history did not refresh")
+
+                screen = await wait_for_refresh()
+                self.assertEqual(screen.review["selected"]["session_id"], session)
+                self.assertIsNone(screen.chosen_session)
+                await pilot.press("t", "enter", "b")
+                await wait_for_refresh()
+                self.assertEqual([turn["trace_id"] for turn in screen.review["history"]["turns"]], ["recent"])
+                await pilot.press("r")
+                await wait_for_refresh()
+                self.assertEqual([turn["trace_id"] for turn in screen.review["history"]["turns"]], ["recent"])
+                screen._poll()
+                await wait_for_refresh()
+                self.assertEqual([turn["trace_id"] for turn in screen.review["history"]["turns"]], ["recent"])
+                await pilot.press("enter", "b")
+                await wait_for_refresh()
+                self.assertEqual([turn["trace_id"] for turn in screen.review["history"]["turns"]], ["recent", "earlier"])
+
     async def test_archived_inbox_opens_and_copies_handoff_after_worktree_moves(self):
         from core.review_tasks import record_task_event, resolve_repair_event, save_task, worktree_task
         from core.storage.sqlite_store import TraceStore

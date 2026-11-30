@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from contextlib import closing, contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from hashlib import sha256
 import json
 import os
@@ -16,7 +16,7 @@ from typing import Any, BinaryIO, Iterator
 
 from core import query
 from core.review import _informational, _snapshot, session_history
-from core.review_git import GitReviewError, Worktree, file_diff, worktree, worktree_status
+from core.review_git import GitReviewError, Worktree, checkout_identity, file_diff, worktree, worktree_status
 from core.review_tasks import checkout_key, task_activity, worktree_task
 from core.schema.model import now_iso
 from core.storage.sqlite_store import TraceStore
@@ -77,6 +77,13 @@ class CheckAlreadyRunning(ValueError):
     """Another recorder owns this check."""
 
 
+@dataclass(frozen=True)
+class CheckExpectation:
+    checkout: str
+    fingerprint: str
+    argv_digest: str
+
+
 def _check_lock_path(store: TraceStore, root: Path, name: str) -> Path:
     db = store.path.resolve()
     if db.parent.is_relative_to(root):
@@ -89,7 +96,30 @@ def _check_lock_path(store: TraceStore, root: Path, name: str) -> Path:
 
 
 @contextmanager
-def _check_slot(path: Path, *, timeout: float = 0) -> Iterator[None]:
+def _check_lease(path: Path, *, create: bool) -> Iterator[int | None]:
+    fcntl = _common.fcntl
+    if fcntl is None:
+        yield None
+        return
+    try:
+        stream = path.open("ab" if create else "rb")
+    except FileNotFoundError:
+        if create:
+            raise
+        yield None
+        return
+    with stream:
+        try:
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise CheckAlreadyRunning("This check is already running in this worktree") from exc
+        # Closing this copy preserves the lock if the check command still owns
+        # its inherited descriptor after the recorder is killed.
+        yield stream.fileno()
+
+
+@contextmanager
+def _check_slot(path: Path, *, timeout: float = 0, create_lease: bool = False) -> Iterator[int | None]:
     # The lock uses a separate file. Its open transaction cannot block trace
     # indexing or review queries against the archive.
     try:
@@ -103,7 +133,8 @@ def _check_slot(path: Path, *, timeout: float = 0) -> Iterator[None]:
             if getattr(exc, "sqlite_errorname", "").startswith("SQLITE_BUSY") or str(exc) == "database is locked":
                 raise CheckAlreadyRunning("This check is already running in this worktree") from exc
             raise GitReviewError("Could not acquire the review check lock") from exc
-        yield
+        with _check_lease(path.with_suffix(".lease"), create=create_lease) as lease:
+            yield lease
 
 
 def _check_is_running(store: TraceStore, root: Path, name: str) -> bool:
@@ -114,7 +145,7 @@ def _check_is_running(store: TraceStore, root: Path, name: str) -> bool:
                 return False
         except CheckAlreadyRunning:
             return True
-        except GitReviewError:
+        except (GitReviewError, OSError):
             pass
     return False
 
@@ -158,16 +189,17 @@ def _evidence(store: TraceStore, tree: Worktree, expected: dict[str, list[str]],
         evidence = by_name.get(name)
         required = name in names
         argv = expected.get(name)
+        configured_digest = _argv_digest(argv) if argv is not None else None
         if evidence is None:
             checks.append({"name": name, "state": "missing", "required": required,
                            "configured": argv is not None, "argv": _public_argv(argv) if argv else None,
-                           "id": None})
+                           "configured_argv_digest": configured_digest, "id": None})
             continue
         state = evidence["state"]
         if tree.fingerprint is None:
             state = "unknown"
         elif evidence["fingerprint"] != tree.fingerprint or (
-            argv is not None and _argv_digest(argv) != evidence["argv_digest"]
+            configured_digest is not None and configured_digest != evidence["argv_digest"]
         ):
             state = "stale"
         elif state == "running" and not _check_is_running(store, tree.root, name):
@@ -175,7 +207,7 @@ def _evidence(store: TraceStore, tree: Worktree, expected: dict[str, list[str]],
             evidence["output"] = "The check ended before a result was recorded. Run it again to verify this snapshot."
         checks.append({
             **evidence, "argv": json.loads(evidence["argv"]), "required": required,
-            "configured": argv is not None,
+            "configured": argv is not None, "configured_argv_digest": configured_digest,
             "recorded_state": evidence["state"], "state": state,
         })
     required_states = {check["state"] for check in checks if check["required"]}
@@ -247,9 +279,11 @@ def repository_review(store: TraceStore, root: Path, *, required: list[str] | No
     return review
 
 
-def _process(argv: list[str], root: Path, output: bytearray, terminal: BinaryIO | None) -> int:
+def _process(argv: list[str], root: Path, output: bytearray, terminal: BinaryIO | None,
+             lease: int | None) -> int:
     with subprocess.Popen(argv, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, start_new_session=os.name == "posix") as proc:
+                          stderr=subprocess.STDOUT, start_new_session=os.name == "posix",
+                          pass_fds=(lease,) if lease is not None else ()) as proc:
         assert proc.stdout is not None
         try:
             while chunk := os.read(proc.stdout.fileno(), 4096):
@@ -274,17 +308,19 @@ def _process(argv: list[str], root: Path, output: bytearray, terminal: BinaryIO 
 
 def record_check(store: TraceStore, root: Path, name: str, argv: list[str], *,
                  session: str | None = None, agent: str | None = None,
-                 terminal: BinaryIO | None = None) -> dict[str, Any]:
+                 terminal: BinaryIO | None = None, expected: CheckExpectation | None = None) -> dict[str, Any]:
     _check_name(name)
     root = root.resolve()
     path = _check_lock_path(store, root, name)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with _check_slot(path, timeout=.15):
-        return _record_check(store, root, name, argv, session=session, agent=agent, terminal=terminal)
+    with _check_slot(path, timeout=.15, create_lease=True) as lease:
+        return _record_check(store, root, name, argv, session=session, agent=agent, terminal=terminal,
+                             expected=expected, lease=lease)
 
 
 def _record_check(store: TraceStore, root: Path, name: str, argv: list[str], *,
-                  session: str | None, agent: str | None, terminal: BinaryIO | None) -> dict[str, Any]:
+                  session: str | None, agent: str | None, terminal: BinaryIO | None,
+                  expected: CheckExpectation | None, lease: int | None) -> dict[str, Any]:
     configured = _configuration(root).get(name)
     argv = argv or configured or []
     if not _valid_argv(argv):
@@ -302,7 +338,13 @@ def _record_check(store: TraceStore, root: Path, name: str, argv: list[str], *,
     ):
         raise ValueError("Use a script file or a direct command instead of an inline shell program")
 
+    argv_digest = _argv_digest(argv)
     tree = worktree(root)
+    if expected:
+        if checkout_key(tree.branch, tree.head) != expected.checkout or tree.fingerprint != expected.fingerprint:
+            raise ValueError("The worktree changed since this review. Refresh before running the check.")
+        if not configured or argv_digest != expected.argv_digest:
+            raise ValueError("The configured check changed. Refresh before running it.")
     if not tree.fingerprint:
         raise GitReviewError(tree.unavailable or "The worktree snapshot is unavailable")
     source = _session(store, root, session, agent) if session is not None else None
@@ -313,22 +355,24 @@ def _record_check(store: TraceStore, root: Path, name: str, argv: list[str], *,
             trace_id = history["turns"][0]["trace_id"]
     output = bytearray()
     record_argv = _public_argv(argv)
+    if expected and checkout_key(*checkout_identity(root)) != expected.checkout:
+        raise ValueError("The checkout changed. Refresh before running the check.")
     conn = store._conn()
     with store.transaction():
         run_id = conn.execute(
             """INSERT INTO review_check_runs
                (root,name,argv,argv_digest,fingerprint,head,adapter_id,session_id,trace_id,started_at,state)
                VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-            (str(root), name, json.dumps(record_argv), _argv_digest(argv), tree.fingerprint,
+            (str(root), name, json.dumps(record_argv), argv_digest, tree.fingerprint,
              tree.head, source["adapter_id"] if source else None, session, trace_id, now_iso(), "running"),
         ).lastrowid
     code = None
     state = "unknown"
     detail = None
     try:
-        code = _process(argv, root, output, terminal)
+        code = _process(argv, root, output, terminal, lease)
         after = worktree(root)
-        if after.fingerprint != tree.fingerprint:
+        if after.fingerprint != tree.fingerprint or (expected and checkout_key(after.branch, after.head) != expected.checkout):
             detail = after.unavailable or "Worktree changed while the check was running"
         else:
             state = "passed" if code == 0 else "failed"
