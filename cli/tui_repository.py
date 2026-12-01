@@ -593,8 +593,7 @@ class RepositoryScreen(ModalScreen[Evidence | None]):
         self.app.push_screen(ArchiveTaskDialog(f"{task['goal']}\n\n{summary}"), archive)
 
     async def _read_task(self) -> dict[str, Any]:
-        return await asyncio.to_thread(self.backend.repository, self.root, auto_select_session=False,
-                                       allow_missing_session=True, include_task=True)
+        return await asyncio.to_thread(self.backend.repository, self.root, include_task=True, include_history=False)
 
     async def _record_task_event(self, task: dict[str, Any], kind: str, detail: str) -> bool:
         try:

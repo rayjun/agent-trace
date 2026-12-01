@@ -2,6 +2,7 @@
 """Textual backend contracts, using a disposable archive and real file tails."""
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import time
@@ -65,6 +66,31 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(self.backend.dashboard(search="model-b")["sessions"]["total"], 1)
         self.assertEqual(self.backend.dashboard(agent="a")["sessions"]["total"], 1)
         self.assertIsNone(self.backend.store._local.conn)
+
+    def test_task_recheck_preserves_evidence_without_loading_session_history(self):
+        from unittest.mock import patch
+        from core.repo_review import record_check
+        from core.review_tasks import save_task
+
+        repo = self.base / "worktree"
+        subprocess.run(["git", "init", "-q", "-b", "main", repo], check=True)
+        store = TraceStore(self.db)
+        try:
+            save_task(store, repo, "branch:main", "Inspect fixture", pane_id=None,
+                      terminal_id=None, agent="codex", session_id="old-session")
+            record_check(store, repo, "test", [sys.executable, "-c", "raise SystemExit(1)"])
+        finally:
+            store.close()
+        self.backend = LocalBackend(self.db, [self.dirs], index=False)
+        self.backend.start()
+        full = self.backend.repository(repo, include_task=True, allow_missing_session=True)
+        with patch("core.repo_review._related_sessions", side_effect=AssertionError("history lookup")):
+            brief = self.backend.repository(repo, include_task=True, include_history=False)
+        for field in ("task", "checkout", "activity", "fingerprint", "files", "state", "checks"):
+            self.assertEqual(brief[field], full[field], field)
+        self.assertEqual(brief["checks"][0]["state"], "failed")
+        self.assertEqual(brief["history"]["turns"], [])
+        self.assertIsNone(brief["selected"])
 
     def test_index_thread_ingests_append_without_a_server(self):
         path = self.dirs / "live.jsonl"

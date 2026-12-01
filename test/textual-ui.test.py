@@ -296,12 +296,32 @@ class RepositoryUITests(unittest.IsolatedAsyncioTestCase):
                         if isinstance(app.screen, RepositoryScreen) and not app.screen.query_one("#repo-next", Button).disabled:
                             break
                         await pilot.pause(.1)
-                    await pilot.click("#repo-next")
+                    self.assertIsInstance(app.screen, RepositoryScreen)
+                    self.assertFalse(app.screen.query_one("#repo-next", Button).disabled)
+                    self.assertTrue(await pilot.click("#repo-next", offset=(2, 1)))
 
                     async def preview():
                         await pilot.press("f")
                         self.assertIsInstance(dialog := app.screen, RepairDialog)
+                        await pilot.pause()
                         return dialog
+
+                    async def send_and_wait(dialog, expected):
+                        button = dialog.query_one("#repair-send", Button)
+                        status = dialog.query_one("#repair-status", Static)
+                        before = str(status.render())
+                        self.assertFalse(button.disabled)
+                        self.assertTrue(await pilot.click(button, offset=(2, 1)), "Send button was not hit")
+                        loop = asyncio.get_running_loop()
+                        deadline = loop.time() + 5
+                        while True:
+                            text = str(status.render())
+                            if button.disabled and text != before and "Sending to the source agent" not in text:
+                                self.assertIn(expected, text)
+                                return
+                            if loop.time() >= deadline:
+                                self.fail(f"Repair send did not finish: {text}")
+                            await pilot.pause(.05)
 
                     dialog = await preview()
                     self.assertIn("w99:p1", str(dialog.query_one("#repair-status", Static).render()))
@@ -312,16 +332,14 @@ class RepositoryUITests(unittest.IsolatedAsyncioTestCase):
 
                     dialog = await preview()
                     file.write_text("changed")
-                    await pilot.click("#repair-send")
-                    self.assertIn("failed check changed", str(dialog.query_one("#repair-status", Static).render()))
+                    await send_and_wait(dialog, "failed check changed")
                     api.assert_not_called()
                     file.write_text("broken")
                     await pilot.press("escape")
 
                     dialog = await preview()
                     find_source.return_value = replace(source, session_id="new-session")
-                    await pilot.click("#repair-send")
-                    self.assertIn("source agent changed", str(dialog.query_one("#repair-status", Static).render()))
+                    await send_and_wait(dialog, "source agent changed")
                     api.assert_not_called()
                     await pilot.press("escape")
 
@@ -333,10 +351,8 @@ class RepositoryUITests(unittest.IsolatedAsyncioTestCase):
 
                     find_source.return_value = source
                     dialog = await preview()
-                    await pilot.click("#repair-send")
+                    await send_and_wait(dialog, "Sent to w99:p1")
                     api.assert_called_once_with("agent", "prompt", "w99:p1", message)
-                    self.assertTrue(dialog.query_one("#repair-send", Button).disabled)
-                    self.assertIn("Sent to w99:p1", str(dialog.query_one("#repair-status", Static).render()))
                     await pilot.press("escape", "g")
                     for _ in range(60):
                         if "Repair request sent" in app.screen.query_one("#repo-detail", TextArea).text:

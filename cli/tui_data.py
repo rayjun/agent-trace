@@ -123,12 +123,13 @@ class LocalBackend:
     def repository(self, root: Path, session: str | None = None,
                    agent: str | None = None, from_turn: str | None = None, *,
                    auto_select_session: bool = True,
-                   allow_missing_session: bool = False, include_task: bool = False) -> dict[str, Any]:
+                   allow_missing_session: bool = False, include_task: bool = False,
+                   include_history: bool = True) -> dict[str, Any]:
         from core.repo_review import repository_review
         return self._read(lambda store: repository_review(
             store, root, session=session, agent=agent, from_turn=from_turn,
             auto_select_session=auto_select_session, allow_missing_session=allow_missing_session,
-            include_task=include_task))
+            include_task=include_task, include_history=include_history))
 
     def tasks(self) -> list[TaskItem]:
         from core.review_tasks import active_tasks
