@@ -468,7 +468,7 @@ async function renderSessions() {
     <table><thead><tr><th>session</th><th>adapter</th><th>last activity</th>
     <th>traces</th><th>tokens in/out</th><th>model</th><th>cwd</th><th>state</th></tr></thead>
     <tbody>${data.sessions.map(s => `
-      <tr class="clickable" data-session="${esc(s.session_id)}"><td class="mono">${esc((s.session_id || "").slice(0, 28))}</td>
+      <tr class="clickable" data-session="${esc(s.session_id)}" data-agent="${esc(s.adapter_id)}"><td class="mono">${esc((s.session_id || "").slice(0, 28))}</td>
       <td class="mono">${esc(s.adapter_id)}</td>
       <td class="mono dim">${esc(fmtDay(s.last_ts))} ${esc(fmtTs(s.last_ts))}</td>
       <td>${s.trace_count}</td>
@@ -479,7 +479,7 @@ async function renderSessions() {
       </tr>`).join("")}</tbody></table></div>`;
   document.querySelectorAll("tr[data-session]").forEach(row => {
     row.addEventListener("click", () => {
-      location.hash = `#/session/${encodeURIComponent(row.dataset.session)}`;
+      location.hash = `#/session/${encodeURIComponent(row.dataset.session)}?agent=${encodeURIComponent(row.dataset.agent)}`;
     });
   });
 }
@@ -490,7 +490,9 @@ async function renderSessions() {
 
 async function renderSessionDetail(id) {
   const isCurrent = renderGuard();
-  const d = await api(`sessions/${encodeURIComponent(id)}`);
+  const agent = new URLSearchParams(location.hash.split("?")[1] || "").get("agent");
+  const selector = agent === null ? "" : `?agent=${encodeURIComponent(agent)}`;
+  const d = await api(`sessions/${encodeURIComponent(id)}${selector}`);
   if (!isCurrent()) return;
   if (d.error) { app.innerHTML = `<div class="panel"><h1>error</h1><pre class="body">${esc(d.error)}</pre></div>`; return; }
   const max = Math.max(1, ...d.turns.map(t => t.duration_ms || 0));
@@ -573,8 +575,11 @@ async function renderSessionDetail(id) {
           <td class="mono dim">${esc(t.model || "—")}</td>
         </tr>`).join("")}</tbody></table>
     </div>`;
+  const namespace = new URLSearchParams({agent: d.adapter_id, session: d.session_id});
   document.querySelectorAll("tr[data-trace], .turn-row[data-trace]").forEach(row => {
-    row.addEventListener("click", () => { location.hash = `#/trace/${row.dataset.trace}`; });
+    row.addEventListener("click", () => {
+      location.hash = `#/trace/${encodeURIComponent(row.dataset.trace)}?${namespace}`;
+    });
   });
 }
 

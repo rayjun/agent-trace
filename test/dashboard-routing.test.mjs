@@ -146,6 +146,75 @@ for (const [hash, api] of [
 
 function flush() { return new Promise(resolve => setImmediate(resolve)); }
 
+function navigationRows(html, selector) {
+  const selectors = selector.split(", ");
+  return [...html.matchAll(/<(tr|div)\b([^>]*)>/g)].flatMap(([, tag, attrs]) => {
+    const dataset = Object.fromEntries([...attrs.matchAll(/data-(\w+)="([^"]*)"/g)]
+      .map(([, key, value]) => [key, value]));
+    const element = tag === "tr" ? tag : attrs.includes('class="turn-row ') ? ".turn-row" : "";
+    return Object.keys(dataset).some(key => selectors.includes(`${element}[data-${key}]`))
+      ? [{ dataset, addEventListener(name, fn) { this[name] = fn; } }] : [];
+  });
+}
+
+const sharedSession = "会话/synthetic/%2F+";
+const sharedTrace = "轮次/synthetic/%2F+";
+const selectedAgent = "adapter/乙+%2F";
+
+test("clicking a session row resolves that adapter when two rows share the same session ID", async () => {
+  let rows;
+  const ui = load("#/sessions", {
+    queryAll(selector) {
+      if (selector !== "tr[data-session]") return [];
+      return rows = navigationRows(ui.els.app.innerHTML, selector);
+    },
+    request(url) {
+      if (url.startsWith("/api/sessions?")) {
+        return { sessions: ["other-adapter", selectedAgent].map(adapter_id => ({
+          adapter_id, session_id: sharedSession, tokens: {}, trace_count: 1,
+        })) };
+      }
+      return { adapter_id: selectedAgent, session_id: sharedSession, turns: [], tokens: {} };
+    },
+  });
+  await ui.router();
+  assert.equal(rows.length, 2);
+  rows[1].click();
+  await ui.router();
+  const asked = new URL(ui.calls.at(-1), "http://localhost");
+  assert.equal(asked.pathname, `/api/sessions/${encodeURIComponent(sharedSession)}`);
+  assert.equal(asked.searchParams.get("agent"), selectedAgent);
+  assert.match(ui.els.app.innerHTML, /conversation <span class="mono dim">adapter\/乙\+%2F<\/span>/);
+});
+
+test("both the timeline and table open a turn with the session's resolved namespace", async () => {
+  let rows;
+  const ui = load(`#/session/${encodeURIComponent(sharedSession)}`, {
+    queryAll(selector) {
+      if (!selector.includes("[data-trace]")) return [];
+      return rows = navigationRows(ui.els.app.innerHTML, selector);
+    },
+    request(url) {
+      if (url.startsWith("/api/sessions/")) {
+        return { adapter_id: selectedAgent, session_id: sharedSession, tokens: {},
+          turns: [{ trace_id: sharedTrace, kinds: [], tokens: {} }] };
+      }
+    },
+  });
+  const sessionHash = ui.location.hash;
+  for (const rowIndex of [0, 1]) {
+    ui.location.hash = sessionHash;
+    await ui.router();
+    assert.equal(rows.length, 2);
+    rows[rowIndex].click();
+    await ui.router();
+    const asked = new URL(ui.calls.at(-1), "http://localhost");
+    assert.equal(asked.pathname, `/api/traces/${encodeURIComponent(sharedTrace)}`);
+    assert.equal(asked.searchParams.get("agent"), selectedAgent);
+    assert.equal(asked.searchParams.get("session"), sharedSession);
+  }
+});
+
 function liveDashboard(request, hash = "#/overview", queryAll) {
   const timers = new Map();
   let nextId = 0;
