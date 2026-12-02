@@ -563,7 +563,8 @@ def import_payload(payload: dict[str, Any],
         start_attributes = attrs.get(f"{ATTR_PREFIX}start_attributes")
         end_attributes = attrs.get(f"{ATTR_PREFIX}end_attributes")
 
-        if not container and not synthetic and not start_missing:
+        observed = not container and not synthetic
+        if observed and not start_missing:
             start_event = {
                 **common,
                 "event_id": (attrs.get(f"{ATTR_PREFIX}start_event_id")
@@ -581,27 +582,27 @@ def import_payload(payload: dict[str, Any],
                             if body.get("attributes") else {}))},
             }
             events.append(start_event)
-            if end or body["status"] in TERMINAL_STATUSES:
-                end_event = {
-                    **common,
-                    "event_id": (attrs.get(f"{ATTR_PREFIX}end_event_id")
-                                 or _eid("span_end", end or start)),
-                    "type": "span_end",
-                    # The parent is a property of the SPAN, so both halves
-                    # report it. Omitting it on the end half made the two
-                    # halves of one span differ after a round trip.
-                    "parent_span_id": ids["parent_span_id"],
-                    "ts": original_end or end or start,
-                    "observed_at": original_observed or end or start,
-                    "span": {k: v for k, v in body.items()
-                             if k in ("kind", "name", "output", "error")}
-                    | {"status": body["status"],
-                       **({"attributes": end_attributes}
-                          if isinstance(end_attributes, dict)
-                          else ({"attributes": body["attributes"]}
-                                if body.get("attributes") else {}))},
-                }
-                events.append(end_event)
+        if observed and (end or body["status"] in TERMINAL_STATUSES):
+            end_event = {
+                **common,
+                "event_id": (attrs.get(f"{ATTR_PREFIX}end_event_id")
+                             or _eid("span_end", end or start)),
+                "type": "span_end",
+                # The parent is a property of the SPAN, so both halves
+                # report it. Omitting it on the end half made the two
+                # halves of one span differ after a round trip.
+                "parent_span_id": ids["parent_span_id"],
+                "ts": original_end or end or start,
+                "observed_at": original_observed or end or start,
+                "span": {k: v for k, v in body.items()
+                         if k in ("kind", "name", "output", "error")}
+                | {"status": body["status"],
+                   **({"attributes": end_attributes}
+                      if isinstance(end_attributes, dict)
+                      else ({"attributes": body["attributes"]}
+                            if body.get("attributes") else {}))},
+            }
+            events.append(end_event)
 
         for otlp_event in span.get("events") or []:
             event_attrs = _read_attrs(otlp_event.get("attributes"))

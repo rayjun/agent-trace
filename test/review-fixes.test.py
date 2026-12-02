@@ -874,19 +874,22 @@ rt_store.close()
 
 # R4-1: a span that only an END was recorded for must not round-trip into a
 # start+end pair. Codex's orphan tool_results/uses produce end-only spans.
-endonly = store_with([v1("llm_request", 0, request_id="r", model="m")])
-endonly.ingest({"v": 2, "event_id": "e" * 31 + "1", "type": "span_end",
-                "ts": TS % 5, "observed_at": TS % 5, "adapter_id": "hermes",
-                "session_id": "s1", "trace_id": "tE", "span_id": "orphan-end",
-                "span": {"kind": "llm", "name": "m", "status": "ok"}})
-endonly.refresh_projections()
-t_e = get_trace(endonly, "tE")
-before_e = endonly.one("SELECT COUNT(*) AS n FROM events")["n"]
-added_e = sum(1 for e in import_payload(export_trace(t_e)) if endonly.ingest(e))
-check("an end-only span round-trips without inventing a span_start",
-      added_e == 0, f"{added_e} event(s) invented")
-check("the archive did not grow",
-      endonly.one("SELECT COUNT(*) AS n FROM events")["n"] == before_e)
+endonly = store_with([
+    v1("tool_result", 5, tool={"name": "check", "call_id": "orphan", "status": "error"},
+       response={"content": "no match"}, error={"type": "exit", "message": "rc=1"},
+       duration_ms=25),
+])
+end_trace_id = list_traces(endonly)["traces"][0]["trace_id"]
+t_e = get_trace(endonly, end_trace_id)
+assert t_e is not None
+(original_end,) = endonly.iter_events(end_trace_id)
+back_e = import_payload(export_trace(t_e))
+check("an end-only span round-trips as exactly one span_end",
+      [e["type"] for e in back_e] == ["span_end"], str(back_e))
+check("the orphan end keeps its identity, timestamp and result",
+      len(back_e) == 1 and not validate_event(back_e[0])
+      and all(back_e[0][k] == original_end[k]
+              for k in ("event_id", "trace_id", "span_id", "ts", "span")))
 endonly.close()
 
 # R4-2: re-reading the same data reports DEDUP, not "rejected"/"invalid".
