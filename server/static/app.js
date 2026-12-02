@@ -233,18 +233,20 @@ async function renderTraces() {
   const params = new URLSearchParams(location.hash.split("?")[1] || "");
   const agent = params.get("agent") || "";
   const status = params.get("status") || "";
-  const q = [`limit=100`];
+  const q = ["limit=100", "include_adapters=1"];
   if (agent) q.push(`agent=${encodeURIComponent(agent)}`);
   if (status) q.push(`status=${encodeURIComponent(status)}`);
   const data = await api(`traces?${q.join("&")}`);
   if (!isCurrent()) return;
-  const adapters = [...new Set(data.traces.map(t => t.adapter_id))].sort();
+  const adapters = new Set(data.available_adapters ?? data.traces.map(t => t.adapter_id));
+  if (agent) adapters.add(agent);
   app.innerHTML = `
     <div class="panel">
       <div class="filters">
         <select id="f-agent">
           <option value="">all adapters</option>
-          ${adapters.map(a => `<option ${a === agent ? "selected" : ""}>${esc(a)}</option>`).join("")}
+          ${[...adapters].sort().map(a =>
+            `<option value="${esc(a)}" ${a === agent ? "selected" : ""}>${esc(a)}</option>`).join("")}
         </select>
         <select id="f-status">
           ${["", "ok", "error", "incomplete"].map(s =>

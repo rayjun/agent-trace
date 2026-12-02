@@ -47,7 +47,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from core.query import (AmbiguousSessionError, AmbiguousTraceError, InvalidSinceError,
                         get_span, get_trace, list_adapters, list_sessions,
-                        list_traces, overview, session_metrics)
+                        list_trace_adapters, list_traces, overview, session_metrics)
 from core.storage.indexer import Indexer, ScanReport
 from core.storage.sqlite_store import TraceStore
 
@@ -500,11 +500,14 @@ class Handler(BaseHTTPRequestHandler):
                                       model=_one(qs, "model"), since=_one(qs, "since"),
                                       limit=_int(qs, "limit", 12), offset=_int(qs, "offset", 0)))
         elif path == "/api/traces":
-            self._send_json(list_traces(
+            data = list_traces(
                 store,
                 agent=_one(qs, "agent"), status=_one(qs, "status"),
                 since=_one(qs, "since"),
-                limit=_int(qs, "limit", 50), offset=_int(qs, "offset", 0)))
+                limit=_int(qs, "limit", 50), offset=_int(qs, "offset", 0))
+            if _one(qs, "include_adapters") == "1":
+                data["available_adapters"] = list_trace_adapters(store)
+            self._send_json(data)
         elif path.startswith("/api/traces/"):
             # Split the encoded path first: an ID may itself contain /spans/.
             parts = path[len("/api/traces/"):].split("/")

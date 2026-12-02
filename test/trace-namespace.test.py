@@ -104,6 +104,27 @@ class NamespaceTests(unittest.TestCase):
         self.assertEqual(self.get('/api/traces/a?agent=a')[0], 409)
         self.assertEqual(self.get('/api/traces/a?agent=a&session=other')[1]['spans'][0]['span_id'], 'other')
 
+    def test_trace_adapter_choices_are_independent_of_filters_and_page(self):
+        self.span(agent='b')
+        self.span(agent='a', span='first')
+        self.span(agent='a', span='second')
+        for filters, total, page_size in (
+            ('limit=1', 2, 1),
+            ('agent=a&status=ok', 1, 1),
+            ('agent=a&status=error', 0, 0),
+            ('offset=20', 2, 0),
+            ('since=2026-11-13', 0, 0),
+        ):
+            with self.subTest(filters=filters):
+                code, data = self.get('/api/traces?include_adapters=1&' + filters)
+                self.assertEqual(code, 200)
+                self.assertEqual(data['total'], total)
+                self.assertEqual(len(data['traces']), page_size)
+                self.assertEqual(data['available_adapters'], ['a', 'b'])
+        code, data = self.get('/api/traces')
+        self.assertEqual(code, 200)
+        self.assertNotIn('available_adapters', data)
+
     def test_metadata_payload_workspace_duration_scoping(self):
         self.span()
         self.span(agent='b', span='foreign')

@@ -215,6 +215,29 @@ test("both the timeline and table open a turn with the session's resolved namesp
   }
 });
 
+test("an empty filtered trace page keeps adapter choices and the active selection", async () => {
+  const ui = load("#/traces?agent=pi&status=error", {
+    request: () => ({ traces: [], total: 0, available_adapters: ["hermes", "pi"] }),
+  });
+  await ui.router();
+  const asked = new URL(ui.calls.at(-1), "http://localhost");
+  assert.equal(asked.searchParams.get("include_adapters"), "1");
+  assert.equal(asked.searchParams.get("agent"), "pi");
+  assert.equal(asked.searchParams.get("status"), "error");
+  assert.match(ui.els.app.innerHTML, /<option value="hermes"[^>]*>hermes<\/option>/);
+  assert.match(ui.els.app.innerHTML, /<option value="pi" selected>pi<\/option>/);
+  assert.match(ui.els.app.innerHTML, /no traces/);
+});
+
+test("a trace filter bookmark keeps its selected adapter even after that adapter disappears", async () => {
+  const ui = load("#/traces?agent=retired", {
+    request: () => ({ traces: [], total: 0, available_adapters: ["pi"] }),
+  });
+  await ui.router();
+  assert.match(ui.els.app.innerHTML, /<option[^>]*\bselected[^>]*>retired<\/option>/);
+  assert.match(ui.els.app.innerHTML, /<option[^>]*>pi<\/option>/);
+});
+
 function liveDashboard(request, hash = "#/overview", queryAll) {
   const timers = new Map();
   let nextId = 0;

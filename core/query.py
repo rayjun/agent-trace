@@ -208,6 +208,11 @@ def list_traces(store: TraceStore, *, agent: str | None = None,
     return {"total": total, "traces": [_row_to_trace(r) for r in rows]}
 
 
+def list_trace_adapters(store: TraceStore) -> list[str]:
+    return [row["adapter_id"] for row in store.query(
+        "SELECT DISTINCT adapter_id FROM spans ORDER BY adapter_id")]
+
+
 # Deliberately explicit: summary/metrics must never fetch payload columns.
 _SPAN_METADATA = (
     "span_id, trace_id, session_id, parent_span_id, kind, name, status,"
