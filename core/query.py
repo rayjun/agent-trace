@@ -108,18 +108,28 @@ def _session_agent(store: TraceStore, session_id: str, agent: str | None) -> str
     return adapters[0] if adapters else None
 
 
-_TRACE_SELECT = """
+_TRACE_FIRST_TS = "MIN(COALESCE(s.start_ts, s.end_ts))"
+_TRACE_UNCLOSED = "SUM(s.ended = 0 AND s.synthetic = 0)"
+_TRACE_ERRORS = "SUM(s.status IN ('error','interrupted','cancelled') AND s.synthetic = 0)"
+_TRACE_GROUP_BY = " GROUP BY s.adapter_id, s.session_id, s.trace_id"
+_TRACE_STATUS_FILTERS = {
+    "error": f"{_TRACE_ERRORS} > 0",
+    "incomplete": f"{_TRACE_ERRORS} = 0 AND {_TRACE_UNCLOSED} > 0",
+    "ok": f"{_TRACE_ERRORS} = 0 AND {_TRACE_UNCLOSED} = 0",
+}
+
+
+_TRACE_SELECT = f"""
 SELECT s.trace_id AS trace_id,
-       MIN(COALESCE(s.start_ts, s.end_ts)) AS first_ts,
+       {_TRACE_FIRST_TS} AS first_ts,
        MAX(COALESCE(s.end_ts, s.start_ts)) AS last_ts,
        COUNT(*) AS span_count,
        -- Synthetic task rows only MIRROR their children, so letting them vote
        -- in these aggregates is self-fulfilling: a root marked `interrupted`
        -- because a child is open would itself count as an error and flip the
        -- trace from `incomplete` to `error`. Same rule as overview/per_agent.
-       SUM(s.ended = 0 AND s.synthetic = 0) AS unclosed,
-       SUM(s.status IN ('error','interrupted','cancelled')
-           AND s.synthetic = 0) AS errors,
+       {_TRACE_UNCLOSED} AS unclosed,
+       {_TRACE_ERRORS} AS errors,
        SUM(COALESCE(s.input_tokens, 0)) AS input_tokens,
        SUM(COALESCE(s.output_tokens, 0)) AS output_tokens,
        SUM(COALESCE(s.cache_read_tokens, 0)) AS cache_read_tokens,
@@ -131,7 +141,6 @@ FROM spans s
 LEFT JOIN spans root ON root.span_id = s.trace_id
     AND root.trace_id = s.trace_id AND root.kind = 'task'
     AND root.adapter_id = s.adapter_id AND root.session_id IS s.session_id
-GROUP BY s.adapter_id, s.session_id, s.trace_id
 """
 
 
@@ -183,27 +192,20 @@ def list_traces(store: TraceStore, *, agent: str | None = None,
     if session is not None:
         where.append("s.session_id = ?")
         params.append(session)
-    if status == "error":
-        having.append("errors > 0")
-    elif status == "incomplete":
-        having.append("errors = 0 AND unclosed > 0")
-    elif status == "ok":
-        having.append("errors = 0 AND unclosed = 0")
-
-    sql = _TRACE_SELECT
-    if where:
-        sql = sql.replace("GROUP BY", "WHERE " + " AND ".join(where) + "\nGROUP BY")
-    if having:
-        sql += "\nHAVING " + " AND ".join(having)
-    outer_where = ""
+    if status is not None and status in _TRACE_STATUS_FILTERS:
+        having.append(_TRACE_STATUS_FILTERS[status])
     if since is not None:
-        outer_where = "WHERE trace_instant_us(first_ts) >= ?"
+        having.append(f"trace_instant_us({_TRACE_FIRST_TS}) >= ?")
         params.append(_since_instant(store, since))
-    base = f"SELECT * FROM ({sql}) {outer_where}"
-    total_row = store.one(f"SELECT COUNT(*) AS n FROM ({base})", tuple(params))
+
+    filters = (" WHERE " + " AND ".join(where) if where else "") + _TRACE_GROUP_BY
+    if having:
+        filters += " HAVING " + " AND ".join(having)
+    total_row = store.one(f"SELECT COUNT(*) AS n FROM (SELECT 1 FROM spans s{filters})",
+                          tuple(params))
     total = total_row["n"] if total_row else 0
     rows = store.query(
-        base + "\nORDER BY first_ts DESC LIMIT ? OFFSET ?",
+        _TRACE_SELECT + filters + " ORDER BY first_ts DESC LIMIT ? OFFSET ?",
         tuple(params) + (limit, offset))
     return {"total": total, "traces": [_row_to_trace(r) for r in rows]}
 
@@ -490,10 +492,8 @@ def session_metrics(store: TraceStore, session_id: str, *,
                         ("cache_read", "cache_read_tokens")):
         values = [r[column] for r in rows if r[column] is not None]
         tokens[key] = sum(values) if values else None
-    recent_sql = _TRACE_SELECT.replace(
-        "GROUP BY s.adapter_id, s.session_id, s.trace_id",
-        "WHERE s.session_id = ? AND s.adapter_id = ?"
-        " GROUP BY s.adapter_id, s.session_id, s.trace_id")
+    recent_sql = (_TRACE_SELECT + " WHERE s.session_id = ? AND s.adapter_id = ?"
+                  + _TRACE_GROUP_BY)
     for column in ("input_tokens", "output_tokens", "cache_read_tokens"):
         recent_sql = recent_sql.replace(f"SUM(COALESCE(s.{column}, 0))",
                                         f"SUM(s.{column})")

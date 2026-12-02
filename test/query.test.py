@@ -7,9 +7,11 @@ pins the API contract the dashboard is written against.
 from __future__ import annotations
 
 import json
+import sqlite3
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -85,6 +87,39 @@ check("agent filter works",
 check("limit/offset paginate",
       len(query.list_traces(store, limit=2)["traces"]) == 2
       and query.list_traces(store, limit=2, offset=2)["total"] == 3)
+
+count_columns = set()
+conn = store._conn()
+original_one = store.one
+
+
+def record_count_read(action, table, column, database, source):
+    if action == sqlite3.SQLITE_READ and table == "spans":
+        count_columns.add(column)
+    return sqlite3.SQLITE_OK
+
+
+def count_with_read_tracking(sql, params):
+    conn.set_authorizer(record_count_read)
+    try:
+        return original_one(sql, params)
+    finally:
+        conn.set_authorizer(lambda *_: sqlite3.SQLITE_OK)
+
+
+with patch.object(store, "one", count_with_read_tracking):
+    filtered = query.list_traces(store, agent="hermes", session="s1", status="error",
+                                 since=TS % 3, offset=1)
+check("combined filters retain the total on an empty page",
+      filtered == {"total": 1, "traces": []}, str(filtered))
+check("count does not read page-only columns",
+      count_columns <= {"adapter_id", "session_id", "trace_id", "status", "synthetic",
+                        "start_ts", "end_ts"}, str(sorted(count_columns)))
+check("since excludes a trace that started earlier even if a later span matches",
+      query.list_traces(store, status="error", since=TS % 4)["total"] == 0)
+check("since and incomplete filters use the same trace rollup for total and page",
+      (incomplete := query.list_traces(store, status="incomplete", since=TS % 5))["total"] == 1
+      and [item["status"] for item in incomplete["traces"]] == ["incomplete"])
 
 tid = next(t["trace_id"] for t in all_t["traces"] if t["status"] == "ok")
 detail = query.get_trace(store, tid)
