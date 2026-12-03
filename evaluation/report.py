@@ -79,10 +79,33 @@ class Signal:
         }
 
 
+def _trace_cost(spans: list[dict[str, Any]]) -> float | None:
+    from core.pricing import cost_usd
+
+    by_model: dict[str | None, dict[str, int]] = {}
+    for span in spans:
+        model = span["model"] or None
+        usage = {key: count for key, count in span["tokens"].items() if count is not None}
+        if model is None and not usage:
+            continue
+        totals = by_model.setdefault(model, {})
+        for key, count in usage.items():
+            totals[key] = totals.get(key, 0) + count
+
+    if not by_model:
+        return None
+    cost = 0.0
+    for model, totals in by_model.items():
+        amount = cost_usd(model, totals.get("input"), totals.get("output"), totals.get("cache_read"))
+        if amount is None:
+            return None
+        cost += amount
+    return cost
+
+
 def report(store: TraceStore, *, limit: int = 200, agent: str | None = None,
            since: str | None = None) -> dict[str, Any]:
     """Aggregate the trajectory signals over the most recent traces."""
-    from core.pricing import cost_usd
     from core.query import get_trace, list_traces
     from evaluation.evaluators import get_evaluator
     from evaluation.model import Example, TraceView
@@ -132,18 +155,7 @@ def report(store: TraceStore, *, limit: int = 200, agent: str | None = None,
         runs = view.test_runs()
         test_runs += len(runs)
         test_failures += sum(1 for r in runs if view.test_run_passed(r) is False)
-        models = {s.get("model") for s in trace["spans"] if s.get("model")}
-        trace_cost = None
-        if models and all(cost_usd(m, 0, 0, 0) is not None for m in models):
-            trace_cost = sum(
-                cost_usd(m,
-                         sum(((s.get("tokens") or {}).get("input") or 0)
-                             for s in trace["spans"] if s.get("model") == m),
-                         sum(((s.get("tokens") or {}).get("output") or 0)
-                             for s in trace["spans"] if s.get("model") == m),
-                         sum(((s.get("tokens") or {}).get("cache_read") or 0)
-                             for s in trace["spans"] if s.get("model") == m))
-                or 0.0 for m in models)
+        trace_cost = _trace_cost(trace["spans"])
         if trace_cost is not None:
             costs_known += 1
             cost_total += trace_cost

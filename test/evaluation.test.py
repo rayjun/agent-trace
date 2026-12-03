@@ -38,6 +38,7 @@ from evaluation import datasets as ds  # noqa: E402
 from evaluation import experiments as ex  # noqa: E402
 from evaluation.evaluators import get_evaluator  # noqa: E402
 from evaluation.model import Example, TraceView  # noqa: E402
+from evaluation.report import report  # noqa: E402
 
 fails: list[str] = []
 
@@ -181,6 +182,42 @@ judge = get_evaluator("judge:task_completion")
 sj = judge.evaluate(example, view_a)
 check("judge unconfigured -> confidence 0 + error, no fake verdict",
       sj.confidence == 0.0 and sj.error and not sj.passed)
+
+combined = report(store)
+check("report sums only priced traces, applying output and cached input rates",
+      combined["cost_usd"] == 0.0111 and combined["cost_unknown_traces"] == 1)
+
+for name, calls, expected_cost in (
+    ("missing usage", [("gpt-4o", None)], None),
+    ("measured zero", [("gpt-4o", 0)], 0.0),
+    ("one model missing usage", [("gpt-4o", 1000), ("gpt-5", None)], None),
+    ("usage without a model", [("gpt-4o", 1000), (None, 1000)], None),
+    ("measured usage on both models", [("gpt-4o", 1000), ("gpt-5", 1000)], 0.00375),
+):
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp)
+        records = []
+        for i, (model, input_tokens) in enumerate(calls):
+            call = {"turn_id": "report-turn", "request_id": f"call-{i}"}
+            if model is not None:
+                call["model"] = model
+            usage = {} if input_tokens is None else {"usage": {"input_tokens": input_tokens}}
+            records.extend([v1("llm_request", 2 * i, **call),
+                            v1("llm_response", 2 * i + 1, response=usage, **call)])
+        (path / "report.jsonl").write_text("\n".join(map(json.dumps, records)) + "\n",
+                                          encoding="utf-8")
+        report_store = TraceStore(path / "report.db")
+        try:
+            Indexer(report_store, [path]).scan_once()
+            result = report(report_store)
+            check(f"report pricing: {name}", result["traces"] == 1
+                  and result["tokens"]["input"] == sum(n or 0 for _, n in calls)
+                  and result["cost_usd"] == expected_cost
+                  and result["cost_unknown_traces"] == int(expected_cost is None),
+                  f"cost={result['cost_usd']}, unknown={result['cost_unknown_traces']}, "
+                  f"traces={result['traces']}, tokens={result['tokens']}")
+        finally:
+            report_store.close()
 
 # --- datasets -----------------------------------------------------------------
 d = ds.create_dataset(store, "coding-tasks", "regression set")
