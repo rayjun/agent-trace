@@ -197,6 +197,21 @@ class SessionIdentity(unittest.TestCase):
         self.assertEqual(recent["collision"]["name"], "trace")
         self.assertEqual(recent["collision"]["span_count"], 1)
 
+    def test_trace_pagination_orders_timestamp_ties_by_full_identity(self):
+        rows = [("b", "same", "trace"), ("a", "same", "trace"), ("a", "other", "trace"),
+                ("a", "same", "earlier-id"), ("a", None, "trace")]
+        for i, (agent, sid, tid) in enumerate(rows):
+            self.span(sid, agent, trace=tid, span=f"span-{i}")
+        newer = "2026-11-12T00:00:01.000Z"
+        self.span(agent="b", trace="newer", start_ts=newer, end_ts=newer)
+        expected = [("b", "same", "newer"), rows[4], rows[2], rows[3], rows[1], rows[0]]
+        actual = []
+        for offset in range(0, len(expected), 2):
+            page = query.list_traces(self.store, limit=2, offset=offset)
+            self.assertEqual(page["total"], len(expected))
+            actual.extend((r["adapter_id"], r["session_id"], r["trace_id"]) for r in page["traces"])
+        self.assertEqual(actual, expected)
+
     def test_since_equivalent_instants_inclusive_sql_and_http(self):
         timestamps = (TS, "2026-11-12T08:00:00+08:00", "2026-11-12T00:00:00Z",
                       "2026-11-12", "2026-11-11T19:00:00-05:00")

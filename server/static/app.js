@@ -228,18 +228,37 @@ function bindTraceRows() {
   });
 }
 
+function tracesHref(agent, status, page = 1) {
+  const q = new URLSearchParams();
+  if (agent) q.set("agent", agent);
+  if (status) q.set("status", status);
+  if (page > 1) q.set("page", page);
+  const query = q.toString();
+  return query ? `#/traces?${query}` : "#/traces";
+}
+
 async function renderTraces() {
   const isCurrent = renderGuard();
   const params = new URLSearchParams(location.hash.split("?")[1] || "");
   const agent = params.get("agent") || "";
   const status = params.get("status") || "";
-  const q = ["limit=100", "include_adapters=1"];
-  if (agent) q.push(`agent=${encodeURIComponent(agent)}`);
-  if (status) q.push(`status=${encodeURIComponent(status)}`);
-  const data = await api(`traces?${q.join("&")}`);
+  const pageSize = 100;
+  const rawPage = params.get("page") || "";
+  const requestedOffset = (Number(rawPage) - 1) * pageSize;
+  const offset = /^[1-9]\d*$/.test(rawPage) && Number.isSafeInteger(requestedOffset)
+    ? requestedOffset : 0;
+  const page = offset / pageSize + 1;
+  const q = new URLSearchParams({ limit: pageSize, offset, include_adapters: 1 });
+  if (agent) q.set("agent", agent);
+  if (status) q.set("status", status);
+  const data = await api(`traces?${q}`);
   if (!isCurrent()) return;
   const adapters = new Set(data.available_adapters ?? data.traces.map(t => t.adapter_id));
   if (agent) adapters.add(agent);
+  const end = offset + data.traces.length;
+  const emptyPage = page > 1 && !data.traces.length;
+  const hasNext = !emptyPage && end < data.total;
+  const pageLink = (n, label) => `<a href="${esc(tracesHref(agent, status, n))}">${label}</a>`;
   app.innerHTML = `
     <div class="panel">
       <div class="filters">
@@ -252,15 +271,21 @@ async function renderTraces() {
           ${["", "ok", "error", "incomplete"].map(s =>
             `<option value="${s}" ${s === status ? "selected" : ""}>${s || "all states"}</option>`).join("")}
         </select>
-        <span class="dim">${data.total} trace(s)</span>
+        <span class="dim">${data.traces.length
+          ? `${offset + 1}–${end} of ${data.total} traces` : `${data.total} traces`}</span>
       </div>
-      ${traceTable(data.traces)}
+      ${page > 1 || hasNext ? `<nav class="trace-pages" aria-label="Trace pages">
+        ${emptyPage ? `<span class="dim">No traces on this page.</span> ${pageLink(1, "First page")}` : `
+          ${page > 1 ? pageLink(page - 1, "Previous") : ""}
+          ${hasNext ? pageLink(page + 1, "Next") : ""}`}
+      </nav>` : ""}
+      ${emptyPage ? "" : traceTable(data.traces)}
     </div>`;
   bindTraceRows();
   const refilter = () => {
     const a = document.getElementById("f-agent").value;
     const s = document.getElementById("f-status").value;
-    location.hash = `#/traces?agent=${encodeURIComponent(a)}&status=${encodeURIComponent(s)}`;
+    location.hash = tracesHref(a, s);
   };
   document.getElementById("f-agent").addEventListener("change", refilter);
   document.getElementById("f-status").addEventListener("change", refilter);

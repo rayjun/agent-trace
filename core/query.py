@@ -205,7 +205,8 @@ def list_traces(store: TraceStore, *, agent: str | None = None,
                           tuple(params))
     total = total_row["n"] if total_row else 0
     rows = store.query(
-        _TRACE_SELECT + filters + " ORDER BY first_ts DESC LIMIT ? OFFSET ?",
+        _TRACE_SELECT + filters
+        + " ORDER BY first_ts DESC, s.adapter_id, s.session_id, s.trace_id LIMIT ? OFFSET ?",
         tuple(params) + (limit, offset))
     return {"total": total, "traces": [_row_to_trace(r) for r in rows]}
 

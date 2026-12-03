@@ -238,6 +238,75 @@ test("a trace filter bookmark keeps its selected adapter even after that adapter
   assert.match(ui.els.app.innerHTML, /<option[^>]*>pi<\/option>/);
 });
 
+function tracePageLink(ui, label) {
+  return [...ui.els.app.innerHTML.matchAll(/<a href="([^"]+)">([^<]+)<\/a>/g)]
+    .find(([, , text]) => text === label)?.[1].replaceAll("&amp;", "&");
+}
+
+test("trace pages show older matching rows and keep filters across navigation and live refresh", async () => {
+  const traces = Array.from({ length: 205 }, (_, i) => ({
+    trace_id: `trace-${i + 1}`, adapter_id: selectedAgent, status: "error", span_count: 1, tokens: {},
+  }));
+  const ui = liveDashboard(url => {
+    const q = new URL(url, "http://localhost").searchParams;
+    assert.equal(q.get("limit"), "100");
+    assert.equal(q.get("agent"), selectedAgent);
+    assert.ok(["error", "ok"].includes(q.get("status")));
+    const offset = Number(q.get("offset"));
+    const matching = q.get("status") === "error" ? traces : [];
+    return { total: matching.length, traces: matching.slice(offset, offset + 100) };
+  }, `#/traces?agent=${encodeURIComponent(selectedAgent)}&status=error`);
+  const html = () => ui.els.app.innerHTML;
+
+  await ui.router();
+  assert.match(html(), /1–100 of 205 traces/);
+  assert.equal(tracePageLink(ui, "Previous"), undefined);
+  const second = tracePageLink(ui, "Next");
+  assert.ok(second);
+  ui.location.hash = second;
+  await ui.router();
+  assert.match(html(), /101–200 of 205 traces/);
+  assert.match(html(), /data-trace="trace-101"/);
+  assert.doesNotMatch(html(), /data-trace="trace-100"/);
+  ui.stream.onmessage();
+  await ui.tick();
+  assert.equal(ui.location.hash, second);
+  assert.equal(new URL(ui.calls.at(-1), "http://localhost").searchParams.get("offset"), "100");
+  assert.match(html(), /101–200 of 205 traces/);
+
+  ui.location.hash = tracePageLink(ui, "Next");
+  await ui.router();
+  assert.match(html(), /201–205 of 205 traces/);
+  assert.equal(tracePageLink(ui, "Next"), undefined);
+  assert.equal(tracePageLink(ui, "Previous"), second);
+
+  ui.els["f-agent"].value = selectedAgent;
+  ui.els["f-status"].value = "ok";
+  ui.els["f-status"].listeners.change();
+  await ui.router();
+  const q = new URL(ui.calls.at(-1), "http://localhost").searchParams;
+  assert.equal(q.get("agent"), selectedAgent);
+  assert.equal(q.get("status"), "ok");
+  assert.equal(q.get("offset"), "0");
+  assert.match(html(), /no traces/);
+});
+
+test("trace page bookmarks tolerate invalid page numbers and offer recovery past the end", async () => {
+  for (const page of ["0", "-1", "1.5", "2e1", "9007199254740991"]) {
+    const { calls } = await routeFor(`#/traces?page=${page}`);
+    const q = new URL(calls.at(-1), "http://localhost").searchParams;
+    assert.equal(q.get("offset"), "0", page);
+  }
+
+  const ui = load("#/traces?agent=pi&status=ok&page=4", {
+    request: () => ({ traces: [], total: 101 }),
+  });
+  await ui.router();
+  assert.equal(new URL(ui.calls.at(-1), "http://localhost").searchParams.get("offset"), "300");
+  assert.match(ui.els.app.innerHTML, /No traces on this page/);
+  assert.equal(tracePageLink(ui, "First page"), "#/traces?agent=pi&status=ok");
+});
+
 function liveDashboard(request, hash = "#/overview", queryAll) {
   const timers = new Map();
   let nextId = 0;
