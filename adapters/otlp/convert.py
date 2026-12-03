@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterator, TypedDict
 
 from core.schema.model import (SCHEMA_V2, TERMINAL_STATUSES,
@@ -44,6 +44,8 @@ _KIND_INTERNAL, _KIND_SERVER, _KIND_CLIENT = 1, 2, 3
 _STATUS_UNSET, _STATUS_OK, _STATUS_ERROR = 0, 1, 2
 
 _TS_FMT = "%Y-%m-%dT%H:%M:%S.%fZ"
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+_NANOS_PER_MILLISECOND = 1_000_000
 
 
 # --------------------------------------------------------------------------
@@ -67,18 +69,20 @@ def _nano(ts: str | None) -> str | None:
         dt = datetime.strptime(ts, _TS_FMT).replace(tzinfo=timezone.utc)
     except (ValueError, TypeError):
         return None
-    return str(int(dt.timestamp() * 1_000_000_000))
+    return str(((dt - _EPOCH) // timedelta(microseconds=1)) * 1_000)
 
 
-def _iso(nano: str | int | None) -> str | None:
+def _iso(nano: str | int | None, *, nearest_ms: bool = False) -> str | None:
     if nano is None:
         return None
     try:
-        seconds = int(nano) / 1_000_000_000
-    except (TypeError, ValueError):
+        nanos = int(nano)
+        if nearest_ms:
+            nanos += _NANOS_PER_MILLISECOND // 2
+        dt = _EPOCH + timedelta(milliseconds=nanos // _NANOS_PER_MILLISECOND)
+    except (TypeError, ValueError, OverflowError):
         return None
-    dt = datetime.fromtimestamp(seconds, tz=timezone.utc)
-    return dt.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    return dt.isoformat(timespec="milliseconds").removesuffix("+00:00") + "Z"
 
 
 # --------------------------------------------------------------------------
@@ -531,8 +535,10 @@ def import_payload(payload: dict[str, Any],
             "privacy": attrs.get(f"{ATTR_PREFIX}privacy"),
             "source": attrs.get(f"{ATTR_PREFIX}source"),
         }
-        start = _iso(span.get("startTimeUnixNano"))
-        end = _iso(span.get("endTimeUnixNano"))
+        # Old Agent Trace exports can land just below their original millisecond.
+        canonical_ms = f"{ATTR_PREFIX}ts" in attrs
+        start = _iso(span.get("startTimeUnixNano"), nearest_ms=canonical_ms)
+        end = _iso(span.get("endTimeUnixNano"), nearest_ms=canonical_ms)
         # Restored verbatim for our own exports; for foreign OTLP there is no
         # such attribute and the import time is the honest answer. Each half
         # has its OWN timestamp: one OTLP span carries both.

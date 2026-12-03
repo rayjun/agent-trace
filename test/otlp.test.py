@@ -54,16 +54,16 @@ td = Path(tempfile.mkdtemp())
 traces_dir = td / "traces"
 traces_dir.mkdir()
 (traces_dir / "a.jsonl").write_text("\n".join(json.dumps(r) for r in [
-    v1("user_prompt", 0,
+    v1("user_prompt", 0, ts="2026-10-17T10:00:00.001Z",
        request={"messages": [{"role": "user", "content": "fix it"}]}),
-    v1("llm_request", 1, request_id="r1", model="gpt-4o",
+    v1("llm_request", 1, ts="2026-10-17T10:00:01.001Z", request_id="r1", model="gpt-4o",
        request={"messages": [], "approx_input_tokens": 12}),
     v1("tool_call", 2, tool={"name": "bash", "call_id": "c1",
                              "args": {"cmd": "pytest"}}),
     v1("tool_result", 3, tool={"name": "bash", "call_id": "c1", "status": "error"},
        response={"content": "1 failed"}, error={"type": "exit", "message": "rc=1"},
        duration_ms=250),
-    v1("llm_response", 4, request_id="r1", model="gpt-4o",
+    v1("llm_response", 4, ts="2026-10-17T10:00:04.999Z", request_id="r1", model="gpt-4o",
        response={"content": "done",
                  "usage": {"input_tokens": 300, "output_tokens": 40,
                            "cache_read_tokens": 100}},
@@ -88,6 +88,10 @@ llm = next(s for s in container if attrs_of(s).get("agent_trace.span_kind",
 check("span ids are valid OTLP hex",
       len(llm["traceId"]) == 32 and len(llm["spanId"]) == 16
       and all(c in "0123456789abcdef" for c in llm["traceId"] + llm["spanId"]))
+check("span times export as exact nanoseconds",
+      (llm["startTimeUnixNano"], llm["endTimeUnixNano"])
+      == ("1792231201001000000", "1792231204999000000"),
+      str((llm["startTimeUnixNano"], llm["endTimeUnixNano"])))
 check("GenAI semantic conventions emitted",
       attrs_of(llm).get("gen_ai.request.model", {}).get("stringValue") == "gpt-4o"
       and attrs_of(llm).get("gen_ai.usage.input_tokens", {}).get("intValue") == "300")
@@ -97,8 +101,11 @@ check("parent link preserved for tool spans",
       any(s.get("parentSpanId") for s in container))
 check("unclosed span exports without endTimeUnixNano",
       sum(1 for s in container if "endTimeUnixNano" not in s) == 1)
-check("discrete events ride on the root span's events",
-      any(s.get("events") for s in container))
+check("discrete events ride on the root span with exact nanoseconds",
+      [e["timeUnixNano"] for s in container
+       if attrs_of(s).get("agent_trace.span_kind") == {"stringValue": "task"}
+       for e in s.get("events", [])]
+      == ["1792231200001000000"])
 
 # --- round trip -------------------------------------------------------------
 round_tripped = import_payload(payload)
@@ -136,6 +143,15 @@ check("event text survives",
           and (e["event"].get("attributes") or {}).get("text") == "fix it"
           for e in round_tripped))
 
+legacy_span = {**llm, "startTimeUnixNano": "1792231201000999936",
+               "endTimeUnixNano": "1792231204999000064"}
+legacy_events = import_payload({"resourceSpans": [
+    {"scopeSpans": [{"spans": [legacy_span]}]},
+]})
+check("span times from old Agent Trace exports keep their original milliseconds",
+      [e["ts"] for e in legacy_events]
+      == ["2026-10-17T10:00:01.001Z", "2026-10-17T10:00:04.999Z"])
+
 # --- re-import into a store is a no-op the second time ----------------------
 events = list(round_tripped)
 for e in events:
@@ -156,8 +172,9 @@ foreign = {"resourceSpans": [{
     "scopeSpans": [{"spans": [{
         "traceId": "1" * 32, "spanId": "2" * 16,
         "name": "chat gpt-4o", "kind": 3,
-        "startTimeUnixNano": "1760700000000000000",
-        "endTimeUnixNano": "1760700001500000000",
+        "startTimeUnixNano": "1760695200000999999",
+        "endTimeUnixNano": "1760695200999999999",
+        "events": [{"name": "checkpoint", "timeUnixNano": 1760695200499999999}],
         "attributes": [
             {"key": "gen_ai.operation.name", "value": {"stringValue": "chat"}},
             {"key": "gen_ai.request.model", "value": {"stringValue": "gpt-4o"}},
@@ -178,9 +195,13 @@ check("foreign span kind inferred from gen_ai.operation.name",
 check("foreign usage mapped",
       (foreign_events[1]["span"].get("attributes") or {})
       .get("usage", {}).get("input_tokens") == 500)
-check("foreign timestamps decoded from nanos",
-      foreign_events[0]["ts"].startswith("2025-") or
-      foreign_events[0]["ts"].startswith("2026-"))
+foreign_times = [(e["type"], e["ts"]) for e in foreign_events]
+check("foreign times truncate to milliseconds without crossing boundaries",
+      foreign_times == [
+          ("span_start", "2025-10-17T10:00:00.000Z"),
+          ("span_end", "2025-10-17T10:00:00.999Z"),
+          ("event", "2025-10-17T10:00:00.499Z"),
+      ], str(foreign_times))
 check("absent session stays absent (not invented)",
       foreign_events[0].get("session_id") is None)
 
