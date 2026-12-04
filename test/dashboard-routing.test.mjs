@@ -60,7 +60,7 @@ function load(hash, { request, defer = setTimeout, cancel = clearTimeout, queryA
     [/\/api\/traces\?/, { traces: [], total: 0 }],
     [/\/api\/traces\//, { trace_id: "abc123", spans: [], events: [],
                             tokens: {}, adapter_id: "pi" }],
-    [/\/api\/sessions\?/, { sessions: [] }],
+    [/\/api\/sessions\?/, { sessions: [], total: 0 }],
     [/\/api\/sessions\//, { session_id: "s", turns: [], turn_count: 0,
                               tokens: {}, models: {} }],
     [/\/api\/adapters/, { adapters: [], ingest_files: [], coverage_warnings: [] }],
@@ -170,7 +170,7 @@ test("clicking a session row resolves that adapter when two rows share the same 
     },
     request(url) {
       if (url.startsWith("/api/sessions?")) {
-        return { sessions: ["other-adapter", selectedAgent].map(adapter_id => ({
+        return { total: 2, sessions: ["other-adapter", selectedAgent].map(adapter_id => ({
           adapter_id, session_id: sharedSession, tokens: {}, trace_count: 1,
         })) };
       }
@@ -238,7 +238,7 @@ test("a trace filter bookmark keeps its selected adapter even after that adapter
   assert.match(ui.els.app.innerHTML, /<option[^>]*>pi<\/option>/);
 });
 
-function tracePageLink(ui, label) {
+function pageLink(ui, label) {
   return [...ui.els.app.innerHTML.matchAll(/<a href="([^"]+)">([^<]+)<\/a>/g)]
     .find(([, , text]) => text === label)?.[1].replaceAll("&amp;", "&");
 }
@@ -260,8 +260,8 @@ test("trace pages show older matching rows and keep filters across navigation an
 
   await ui.router();
   assert.match(html(), /1–100 of 205 traces/);
-  assert.equal(tracePageLink(ui, "Previous"), undefined);
-  const second = tracePageLink(ui, "Next");
+  assert.equal(pageLink(ui, "Previous"), undefined);
+  const second = pageLink(ui, "Next");
   assert.ok(second);
   ui.location.hash = second;
   await ui.router();
@@ -274,11 +274,11 @@ test("trace pages show older matching rows and keep filters across navigation an
   assert.equal(new URL(ui.calls.at(-1), "http://localhost").searchParams.get("offset"), "100");
   assert.match(html(), /101–200 of 205 traces/);
 
-  ui.location.hash = tracePageLink(ui, "Next");
+  ui.location.hash = pageLink(ui, "Next");
   await ui.router();
   assert.match(html(), /201–205 of 205 traces/);
-  assert.equal(tracePageLink(ui, "Next"), undefined);
-  assert.equal(tracePageLink(ui, "Previous"), second);
+  assert.equal(pageLink(ui, "Next"), undefined);
+  assert.equal(pageLink(ui, "Previous"), second);
 
   ui.els["f-agent"].value = selectedAgent;
   ui.els["f-status"].value = "ok";
@@ -304,7 +304,58 @@ test("trace page bookmarks tolerate invalid page numbers and offer recovery past
   await ui.router();
   assert.equal(new URL(ui.calls.at(-1), "http://localhost").searchParams.get("offset"), "300");
   assert.match(ui.els.app.innerHTML, /No traces on this page/);
-  assert.equal(tracePageLink(ui, "First page"), "#/traces?agent=pi&status=ok");
+  assert.equal(pageLink(ui, "First page"), "#/traces?agent=pi&status=ok");
+});
+
+test("sessions beyond the latest 100 remain reachable and refresh on their own page", async () => {
+  const sessions = Array.from({ length: 101 }, (_, i) => ({
+    session_id: `session-${i + 1}`, adapter_id: "pi", trace_count: 1, tokens: {},
+  }));
+  const ui = liveDashboard(url => {
+    const { pathname, searchParams } = new URL(url, "http://localhost");
+    assert.equal(pathname, "/api/sessions");
+    assert.equal(searchParams.get("limit"), "100");
+    const offset = Number(searchParams.get("offset"));
+    return { total: sessions.length, sessions: sessions.slice(offset, offset + 100) };
+  }, "#/sessions");
+  const html = () => ui.els.app.innerHTML;
+
+  await ui.router();
+  assert.equal(pageLink(ui, "Next"), "#/sessions?page=2");
+  assert.match(html(), /1–100 of 101 sessions/);
+  assert.doesNotMatch(html(), /data-session="session-101"/);
+  assert.equal(pageLink(ui, "Previous"), undefined);
+
+  ui.location.hash = pageLink(ui, "Next");
+  await ui.router();
+  assert.match(html(), /101–101 of 101 sessions/);
+  assert.match(html(), /data-session="session-101"/);
+  assert.doesNotMatch(html(), /data-session="session-100"/);
+  assert.equal(pageLink(ui, "Previous"), "#/sessions");
+  assert.equal(pageLink(ui, "Next"), undefined);
+
+  ui.stream.onmessage();
+  await ui.tick();
+  assert.equal(new URL(ui.calls.at(-1), "http://localhost").searchParams.get("offset"), "100");
+  assert.match(html(), /data-session="session-101"/);
+
+  sessions.pop();
+  ui.stream.onmessage();
+  await ui.tick();
+  assert.equal(ui.location.hash, "#/sessions?page=2");
+  assert.match(html(), /No sessions on this page/);
+  assert.equal(pageLink(ui, "First page"), "#/sessions");
+  ui.location.hash = pageLink(ui, "First page");
+  await ui.router();
+  assert.match(html(), /1–100 of 100 sessions/);
+  assert.equal(pageLink(ui, "Next"), undefined);
+});
+
+test("an invalid sessions page bookmark shows the first page and an empty store has no pager", async () => {
+  const { calls, html } = await routeFor("#/sessions?page=9007199254740991");
+  assert.equal(new URL(calls.at(-1), "http://localhost").searchParams.get("offset"), "0");
+  assert.match(html, /no sessions/);
+  assert.doesNotMatch(html, /Session pages/);
 });
 
 function liveDashboard(request, hash = "#/overview", queryAll) {

@@ -165,6 +165,22 @@ function decodeArg(raw) {
 
 window.addEventListener("hashchange", router);
 
+function pageOffset(params, pageSize) {
+  const rawPage = params.get("page") || "";
+  const offset = (Number(rawPage) - 1) * pageSize;
+  return /^[1-9]\d*$/.test(rawPage) && Number.isSafeInteger(offset) ? offset : 0;
+}
+
+function pageNavigation({ page, hasNext, emptyMessage, label, href }) {
+  if (page === 1 && !hasNext) return "";
+  const link = (n, text) => `<a href="${esc(href(n))}">${text}</a>`;
+  return `<nav class="list-pages" aria-label="${esc(label)}">
+    ${emptyMessage ? `<span class="dim">${esc(emptyMessage)}</span> ${link(1, "First page")}` : `
+      ${page > 1 ? link(page - 1, "Previous") : ""}
+      ${hasNext ? link(page + 1, "Next") : ""}`}
+  </nav>`;
+}
+
 /* ------------------------------------------------------------------ */
 /* overview                                                            */
 /* ------------------------------------------------------------------ */
@@ -243,10 +259,7 @@ async function renderTraces() {
   const agent = params.get("agent") || "";
   const status = params.get("status") || "";
   const pageSize = 100;
-  const rawPage = params.get("page") || "";
-  const requestedOffset = (Number(rawPage) - 1) * pageSize;
-  const offset = /^[1-9]\d*$/.test(rawPage) && Number.isSafeInteger(requestedOffset)
-    ? requestedOffset : 0;
+  const offset = pageOffset(params, pageSize);
   const page = offset / pageSize + 1;
   const q = new URLSearchParams({ limit: pageSize, offset, include_adapters: 1 });
   if (agent) q.set("agent", agent);
@@ -257,8 +270,6 @@ async function renderTraces() {
   if (agent) adapters.add(agent);
   const end = offset + data.traces.length;
   const emptyPage = page > 1 && !data.traces.length;
-  const hasNext = !emptyPage && end < data.total;
-  const pageLink = (n, label) => `<a href="${esc(tracesHref(agent, status, n))}">${label}</a>`;
   app.innerHTML = `
     <div class="panel">
       <div class="filters">
@@ -274,11 +285,9 @@ async function renderTraces() {
         <span class="dim">${data.traces.length
           ? `${offset + 1}–${end} of ${data.total} traces` : `${data.total} traces`}</span>
       </div>
-      ${page > 1 || hasNext ? `<nav class="trace-pages" aria-label="Trace pages">
-        ${emptyPage ? `<span class="dim">No traces on this page.</span> ${pageLink(1, "First page")}` : `
-          ${page > 1 ? pageLink(page - 1, "Previous") : ""}
-          ${hasNext ? pageLink(page + 1, "Next") : ""}`}
-      </nav>` : ""}
+      ${pageNavigation({ page, hasNext: end < data.total, label: "Trace pages",
+        emptyMessage: emptyPage ? "No traces on this page." : "",
+        href: n => tracesHref(agent, status, n) })}
       ${emptyPage ? "" : traceTable(data.traces)}
     </div>`;
   bindTraceRows();
@@ -486,15 +495,25 @@ function bindTabs(host, isDisplayed, onSelect) {
 
 async function renderSessions() {
   const isCurrent = renderGuard();
-  const data = await api("sessions?limit=100");
+  const pageSize = 100;
+  const params = new URLSearchParams(location.hash.split("?")[1] || "");
+  const offset = pageOffset(params, pageSize);
+  const page = offset / pageSize + 1;
+  const q = new URLSearchParams({ limit: pageSize, offset });
+  const { sessions, total } = await api(`sessions?${q}`);
   if (!isCurrent()) return;
+  const end = offset + sessions.length;
   app.innerHTML = `<div class="panel"><h1>sessions</h1>
     <p class="dim">A session is a conversation; click one to see every turn with
     its own duration. (A single trace is ONE turn, which is why a trace page shows
     one round.)</p>
-    <table><thead><tr><th>session</th><th>adapter</th><th>last activity</th>
+    <p class="dim">${sessions.length ? `${offset + 1}–${end} of ` : ""}${esc(total)} sessions</p>
+    ${pageNavigation({ page, hasNext: end < total, label: "Session pages",
+      emptyMessage: page > 1 && !sessions.length ? "No sessions on this page." : "",
+      href: n => n > 1 ? `#/sessions?page=${n}` : "#/sessions" })}
+    ${sessions.length ? `<table><thead><tr><th>session</th><th>adapter</th><th>last activity</th>
     <th>traces</th><th>tokens in/out</th><th>model</th><th>cwd</th><th>state</th></tr></thead>
-    <tbody>${data.sessions.map(s => `
+    <tbody>${sessions.map(s => `
       <tr class="clickable" data-session="${esc(s.session_id)}" data-agent="${esc(s.adapter_id)}"><td class="mono">${esc((s.session_id || "").slice(0, 28))}</td>
       <td class="mono">${esc(s.adapter_id)}</td>
       <td class="mono dim">${esc(fmtDay(s.last_ts))} ${esc(fmtTs(s.last_ts))}</td>
@@ -503,7 +522,8 @@ async function renderSessions() {
       <td class="mono dim">${esc(s.model || "—")}</td>
       <td class="mono dim" title="${esc(s.cwd || "")}">${esc((s.cwd || "—").slice(-40))}</td>
       <td>${s.ended ? '<span class="badge ok">ended</span>' : '<span class="badge incomplete">open</span>'}</td>
-      </tr>`).join("")}</tbody></table></div>`;
+      </tr>`).join("")}</tbody></table>` : page === 1 ? '<p class="dim">no sessions</p>' : ""}
+    </div>`;
   document.querySelectorAll("tr[data-session]").forEach(row => {
     row.addEventListener("click", () => {
       location.hash = `#/session/${encodeURIComponent(row.dataset.session)}?agent=${encodeURIComponent(row.dataset.agent)}`;

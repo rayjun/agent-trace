@@ -77,8 +77,8 @@ tr.clickable:hover td { background: #1c2129; }
   background: var(--bg); color: var(--text); border: 1px solid var(--border);
   border-radius: 6px; padding: 4px 8px; font: inherit;
 }
-.trace-pages { display: flex; gap: 12px; margin-bottom: 12px; }
-.trace-pages a { color: var(--llm); }
+.list-pages { display: flex; gap: 12px; margin-bottom: 12px; }
+.list-pages a { color: var(--llm); }
 
 /* trace detail: waterfall */
 .wf-row { display: grid; grid-template-columns: 300px 1fr 90px; align-items: center;
