@@ -167,6 +167,58 @@ check("error_recovery: B never recovers",
 check("error_recovery: A has nothing to recover",
       er.evaluate(example, view_a).passed)
 
+
+def tool_span(i, name, arg, status):
+    return {"kind": "tool", "span_id": f"tool-{i}", "name": name,
+            "input": {"args": {"path": arg}}, "status": status}
+
+
+recovery_tools = [tool_span(i, *call) for i, call in enumerate([
+    ("write", "b", "ok"),
+    ("read", "a", "error"),
+    ("read", "a", "ok"),
+    ("read", "a", "ok"),
+    ("read", "b", "error"),
+    ("read", "b", "cancelled"),
+    ("read", "b", "ok"),
+    ("read", "b", "error"),
+    ("read", "b", "ok"),
+    ("write", "b", "ok"),
+    ("write", "b", "error"),
+    ("write", "b", "ok"),
+])]
+recovery = er.evaluate(example, TraceView({"spans": recovery_tools}))
+check("error_recovery: first later distinct success, with evidence in trace order",
+      recovery.score == 3 / 4 and recovery.passed and recovery.evidence == [
+          "tool-1 failed → recovered by tool-6 (read)",
+          "tool-4 failed → recovered by tool-9 (write)",
+          "tool-7 failed → recovered by tool-9 (write)",
+          "tool-10 (write): no subsequent different approach succeeded",
+      ], str(recovery.to_dict()))
+
+
+class StatusCountingSpan(dict):
+    status_reads = 0
+
+    def get(self, key, default=None):
+        if key == "status":
+            StatusCountingSpan.status_reads += 1
+        return super().get(key, default)
+
+
+retries = 256
+retry_tools = [StatusCountingSpan(tool_span(
+    i, "read", "a", "error" if i < retries else "ok")) for i in range(2 * retries)]
+retry_tools.append(StatusCountingSpan(tool_span(2 * retries, "read", "b", "ok")))
+recovered = er.evaluate(example, TraceView({"spans": retry_tools}))
+check("error_recovery: all retries point to the later distinct success",
+      recovered.score == 1.0 and recovered.evidence == [
+          f"tool-{i} failed → recovered by tool-{2 * retries} (read)" for i in range(retries)
+      ])
+check("error_recovery: status reads scale linearly with tool spans",
+      StatusCountingSpan.status_reads <= 2 * len(retry_tools),
+      f"{StatusCountingSpan.status_reads:,} reads for {len(retry_tools)} tool spans")
+
 cg = get_evaluator("traj:context_growth")
 sb_cg = cg.evaluate(example, view_b)
 check("context_growth: B's 10x growth flagged",

@@ -106,28 +106,37 @@ class ErrorRecovery:
         pass  # uniform constructor for the registry factory; no knobs yet
 
     def evaluate(self, example: Example, trace: TraceView) -> Score:
-        tools = trace.tool_spans
-        total = recovered = 0
-        evidence: list[str] = []
-        for i, span in enumerate(tools):
-            if span.get("status") != "error":
-                continue
-            total += 1
-            key = (span.get("name"), _args_key(span))
-            for later in tools[i + 1:]:
-                if later.get("status") == "ok" and (later.get("name"), _args_key(later)) != key:
-                    recovered += 1
-                    evidence.append(
-                        f"{span['span_id']} failed → recovered by "
-                        f"{later['span_id']} ({later.get('name')})")
-                    break
-            else:
-                evidence.append(f"{span['span_id']} ({span.get('name')}): "
-                                "no subsequent different approach succeeded")
-        if total == 0:
+        pending: dict[tuple[str | None, str], list[int]] = {}
+        matches: list[tuple[dict[str, Any], dict[str, Any] | None]] = []
+        recovered = 0
+        for span in trace.tool_spans:
+            status = span.get("status")
+            if status == "error":
+                key = (span.get("name"), _args_key(span))
+                pending.setdefault(key, []).append(len(matches))
+                matches.append((span, None))
+            elif status == "ok" and pending:
+                key = (span.get("name"), _args_key(span))
+                identical = pending.pop(key, None)
+                for indices in pending.values():
+                    recovered += len(indices)
+                    for i in indices:
+                        matches[i] = (matches[i][0], span)
+                pending.clear()
+                if identical is not None:
+                    pending[key] = identical
+        if not matches:
             return Score(self.evaluator_id, self.kind, 1.0, True,
                          ["no tool errors to recover from"], confidence=0.8)
-        score = recovered / total
+        evidence = [
+            (f"{failed['span_id']} failed → recovered by "
+             f"{later['span_id']} ({later.get('name')})"
+             if later is not None else
+             f"{failed['span_id']} ({failed.get('name')}): "
+             "no subsequent different approach succeeded")
+            for failed, later in matches
+        ]
+        score = recovered / len(matches)
         return Score(self.evaluator_id, self.kind, score, score >= 0.5,
                      evidence, confidence=0.9)
 
