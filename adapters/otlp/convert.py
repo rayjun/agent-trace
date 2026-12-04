@@ -385,18 +385,18 @@ def export_trace(trace: dict[str, Any],
 def export_traces(traces: list[dict[str, Any]],
                   events_by_trace: dict[str, list[dict[str, Any]]] | None = None
                   ) -> dict[str, Any]:
-    """Merge several traces into one OTLP payload (shared resource)."""
-    merged: dict[str, Any] | None = None
+    """Merge adjacent traces with matching resources, preserving trace order."""
+    groups: list[dict[str, Any]] = []
     events_by_trace = events_by_trace or {}
     for trace in traces:
         tid = trace.get("trace_id")
         payload = export_trace(trace, events_by_trace.get(str(tid)) if tid else None)
-        if merged is None:
-            merged = payload
+        group = payload["resourceSpans"][0]
+        if groups and groups[-1]["resource"] == group["resource"]:
+            groups[-1]["scopeSpans"][0]["spans"].extend(group["scopeSpans"][0]["spans"])
         else:
-            merged["resourceSpans"][0]["scopeSpans"][0]["spans"].extend(
-                payload["resourceSpans"][0]["scopeSpans"][0]["spans"])
-    return merged or {"resourceSpans": []}
+            groups.append(group)
+    return {"resourceSpans": groups}
 
 
 # --------------------------------------------------------------------------

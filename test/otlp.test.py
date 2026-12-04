@@ -218,6 +218,38 @@ check("OTLP error status -> canonical error with message",
       and fe[-1]["span"]["error"]["message"] == "tool blew up")
 check("execute_tool kind -> tool span", fe[0]["span"]["kind"] == "tool")
 
+def export_fixture(trace_id: str, adapter_id: str, session_id: str | None) -> dict:
+    return {"trace_id": trace_id, "adapter_id": adapter_id, "session_id": session_id,
+            "spans": [{"span_id": "work", "kind": "tool", "name": "work",
+                       "start": TS % 0, "end": TS % 1, "status": "ok"}]}
+
+
+batch = [export_fixture("t1", "hermes", "s1"),
+         export_fixture("t2", "hermes", "s1"),
+         export_fixture("t3", "hermes", "s2"),
+         export_fixture("t4", "codex", "s2"),
+         export_fixture("t5", "codex", None),
+         export_fixture("t6", "hermes", "s1")]
+batch_payload = export_traces(batch)
+resources = [(attrs_of(g["resource"]), len(g["scopeSpans"][0]["spans"]))
+             for g in batch_payload["resourceSpans"]]
+check("batch export shares resources only when their attributes match",
+      [(a["service.name"]["stringValue"],
+        a.get("agent_trace.session_id", {}).get("stringValue"), n)
+       for a, n in resources] == [
+          ("agent-trace/hermes", "s1", 2), ("agent-trace/hermes", "s2", 1),
+          ("agent-trace/codex", "s2", 1), ("agent-trace/codex", None, 1),
+          ("agent-trace/hermes", "s1", 1),
+      ], str(resources))
+batch_events = import_payload(batch_payload)
+keys = ("trace_id", "adapter_id", "session_id")
+check("batch round trip preserves trace order and exact session ownership",
+      [(tuple(e[k] for k in keys), e["type"]) for e in batch_events]
+      == [(tuple(t[k] for k in keys), kind) for t in batch
+          for kind in ("span_start", "span_end")]
+      and all(not validate_event(e) for e in batch_events))
+check("empty batch exports no resources", export_traces([]) == {"resourceSpans": []})
+
 # --- import_file accepts the shapes OTel actually writes ---------------------
 out = td / "exported.otlp.json"
 out.write_text(json.dumps(export_traces([trace]), ensure_ascii=False))
