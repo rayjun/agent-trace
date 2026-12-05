@@ -271,6 +271,42 @@ for name, calls, expected_cost in (
         finally:
             report_store.close()
 
+
+def check_report_namespaces() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        report_store = TraceStore(Path(tmp) / "report.db")
+        try:
+            for i, (adapter, session, model, tokens) in enumerate((
+                ("hermes", None, "gpt-4o", 1000),
+                ("hermes", "", "space-bunny", 2000),
+                ("pi", None, "gpt-5", 4000),
+            )):
+                ts = TS % i
+                added = report_store.ingest({
+                    "v": 2, "type": "span_end", "event_id": f"report-span-{i}",
+                    "ts": ts, "observed_at": ts, "adapter_id": adapter,
+                    "session_id": session, "trace_id": "shared", "span_id": "llm",
+                    "span": {"kind": "llm", "name": "completion", "status": "ok",
+                             "attributes": {"model": model, "usage": {"input_tokens": tokens}}},
+                })
+                assert added
+
+            result = report(report_store)
+            check("report reads all namespaces sharing a trace ID",
+                  result["traces"] == 3 and result["tokens"]["input"] == 7000
+                  and result["cost_usd"] == 0.0075 and result["cost_unknown_traces"] == 1,
+                  str(result))
+            result = report(report_store, agent="hermes")
+            check("report adapter filter keeps empty and missing sessions distinct",
+                  result["traces"] == 2 and result["tokens"]["input"] == 3000
+                  and result["cost_usd"] == 0.0025 and result["cost_unknown_traces"] == 1,
+                  str(result))
+        finally:
+            report_store.close()
+
+
+check_report_namespaces()
+
 # --- datasets -----------------------------------------------------------------
 d = ds.create_dataset(store, "coding-tasks", "regression set")
 exa = ds.from_trace(store, d["dataset_id"], trace_a["trace_id"],

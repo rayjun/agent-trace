@@ -124,7 +124,9 @@ def report(store: TraceStore, *, limit: int = 200, agent: str | None = None,
     files_touched: dict[str, int] = {}
 
     for summary in traces:
-        trace = get_trace(store, summary["trace_id"])
+        session = summary["session_id"]
+        trace = get_trace(store, summary["trace_id"], agent=summary["adapter_id"],
+                          session=session, sessionless=session is None)
         if trace is None:
             continue
         view = TraceView(trace)
