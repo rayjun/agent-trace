@@ -219,13 +219,20 @@ async function renderOverview() {
 /* traces                                                              */
 /* ------------------------------------------------------------------ */
 
+function traceRowHref({ trace_id, adapter_id, session_id }) {
+  const q = new URLSearchParams({ agent: adapter_id });
+  if (session_id === null) q.set("sessionless", "1");
+  else if (session_id !== undefined) q.set("session", session_id);
+  return `#/trace/${encodeURIComponent(trace_id)}?${q}`;
+}
+
 function traceTable(traces) {
   if (!traces.length) return `<p class="dim">no traces</p>`;
   return `<table><thead><tr>
     <th>start</th><th>adapter</th><th>name</th><th>status</th>
     <th>spans</th><th>tokens in/out</th><th>duration</th></tr></thead>
     <tbody>${traces.map(t => `
-    <tr class="clickable" data-trace="${esc(t.trace_id)}">
+    <tr class="clickable" data-trace="${esc(t.trace_id)}" data-href="${esc(traceRowHref(t))}">
       <td class="mono dim">${esc(fmtDay(t.start))} ${esc(fmtTs(t.start))}</td>
       <td class="mono">${esc(t.adapter_id)}</td>
       <td>${esc(t.name)}</td>
@@ -239,7 +246,7 @@ function traceTable(traces) {
 function bindTraceRows() {
   document.querySelectorAll("tr[data-trace]").forEach(row => {
     row.addEventListener("click", () => {
-      location.hash = `#/trace/${row.dataset.trace}`;
+      location.hash = row.dataset.href;
     });
   });
 }
@@ -335,7 +342,7 @@ async function renderTraceDetail(traceId, view = {}) {
   const isCurrent = renderGuard();
   const params = new URLSearchParams(location.hash.split("?")[1] || "");
   const namespace = new URLSearchParams();
-  for (const key of ["agent", "session"]) if (params.has(key)) namespace.set(key, params.get(key));
+  for (const key of ["agent", "session", "sessionless"]) if (params.has(key)) namespace.set(key, params.get(key));
   const t = await api(`traces/${encodeURIComponent(traceId)}?${namespace}`);
   if (!isCurrent()) return;
   const rows = buildRows(t.spans);

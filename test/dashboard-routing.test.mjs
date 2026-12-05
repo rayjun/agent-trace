@@ -150,7 +150,7 @@ function navigationRows(html, selector) {
   const selectors = selector.split(", ");
   return [...html.matchAll(/<(tr|div)\b([^>]*)>/g)].flatMap(([, tag, attrs]) => {
     const dataset = Object.fromEntries([...attrs.matchAll(/data-(\w+)="([^"]*)"/g)]
-      .map(([, key, value]) => [key, value]));
+      .map(([, key, value]) => [key, value.replaceAll("&amp;", "&")]));
     const element = tag === "tr" ? tag : attrs.includes('class="turn-row ') ? ".turn-row" : "";
     return Object.keys(dataset).some(key => selectors.includes(`${element}[data-${key}]`))
       ? [{ dataset, addEventListener(name, fn) { this[name] = fn; } }] : [];
@@ -160,6 +160,41 @@ function navigationRows(html, selector) {
 const sharedSession = "会话/synthetic/%2F+";
 const sharedTrace = "轮次/synthetic/%2F+";
 const selectedAgent = "adapter/乙+%2F";
+
+for (const hash of ["#/overview", "#/traces?page=2"]) {
+  test(`${hash} opens the exact trace namespace from each row`, async () => {
+    const traces = [
+      ["other-adapter", sharedSession],
+      [selectedAgent, sharedSession],
+      [selectedAgent, ""],
+      [selectedAgent, null],
+    ].map(([adapter_id, session_id], i) => ({
+      adapter_id, session_id, trace_id: sharedTrace, name: `row ${i}`, tokens: {},
+    }));
+    let rows;
+    const ui = load(hash, {
+      queryAll(selector) {
+        if (selector !== "tr[data-trace]") return [];
+        return rows = navigationRows(ui.els.app.innerHTML, selector);
+      },
+      request(url) {
+        if (url.startsWith("/api/traces?")) return { traces, total: 104 };
+      },
+    });
+    for (const [i, trace] of traces.entries()) {
+      ui.location.hash = hash;
+      await ui.router();
+      assert.equal(rows.length, traces.length);
+      rows[i].click();
+      await ui.router();
+      const { pathname, searchParams } = new URL(ui.calls.at(-1), "http://localhost");
+      assert.equal(pathname, `/api/traces/${encodeURIComponent(sharedTrace)}`);
+      assert.equal(searchParams.get("agent"), trace.adapter_id);
+      assert.equal(searchParams.get("session"), trace.session_id);
+      assert.equal(searchParams.get("sessionless"), trace.session_id === null ? "1" : null);
+    }
+  });
+}
 
 test("clicking a session row resolves that adapter when two rows share the same session ID", async () => {
   let rows;

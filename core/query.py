@@ -39,12 +39,14 @@ class AmbiguousTraceError(ValueError):
 
 
 def _trace_context(store: TraceStore, trace_id: str, agent: str | None,
-                   session: str | None) -> tuple[str, str | None] | None:
+                   session: str | None, *, sessionless: bool) -> tuple[str, str | None] | None:
     where, params = ["trace_id = ?"], [trace_id]
     for column, value in (("adapter_id", agent), ("session_id", session)):
         if value is not None:
             where.append(f"{column} = ?")
             params.append(value)
+    if sessionless:
+        where.append("session_id IS NULL")
     rows = store.query("SELECT DISTINCT adapter_id, session_id FROM spans WHERE "
                        + " AND ".join(where), tuple(params))
     if len(rows) > 1:
@@ -226,8 +228,8 @@ _SPAN_METADATA = (
 
 def get_trace(store: TraceStore, trace_id: str, *,
               summary: bool = False, agent: str | None = None,
-              session: str | None = None) -> dict[str, Any] | None:
-    context = _trace_context(store, trace_id, agent, session)
+              session: str | None = None, sessionless: bool = False) -> dict[str, Any] | None:
+    context = _trace_context(store, trace_id, agent, session, sessionless=sessionless)
     if context is None:
         return None
     adapter, session_id = context
@@ -390,8 +392,9 @@ def _row_to_span(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def get_span(store: TraceStore, trace_id: str, span_id: str, *,
-             agent: str | None = None, session: str | None = None) -> dict[str, Any] | None:
-    context = _trace_context(store, trace_id, agent, session)
+             agent: str | None = None, session: str | None = None,
+             sessionless: bool = False) -> dict[str, Any] | None:
+    context = _trace_context(store, trace_id, agent, session, sessionless=sessionless)
     if context is None:
         return None
     adapter, session_id = context

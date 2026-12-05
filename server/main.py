@@ -509,18 +509,20 @@ class Handler(BaseHTTPRequestHandler):
                 data["available_adapters"] = list_trace_adapters(store)
             self._send_json(data)
         elif path.startswith("/api/traces/"):
+            agent, session = _one(qs, "agent"), _one(qs, "session")
+            sessionless = _one(qs, "sessionless") == "1"
             # Split the encoded path first: an ID may itself contain /spans/.
             parts = path[len("/api/traces/"):].split("/")
             if len(parts) == 3 and parts[1] == "spans":
                 span = get_span(store, unquote(parts[0]), unquote(parts[2]),
-                                agent=_one(qs, "agent"), session=_one(qs, "session"))
+                                agent=agent, session=session, sessionless=sessionless)
                 self._send_json(span if span is not None
                                 else {"error": "span not found"},
                                 200 if span is not None else 404)
                 return
             trace_id = unquote(path[len("/api/traces/"):])
             trace = get_trace(store, trace_id, summary=_one(qs, "summary") == "1",
-                              agent=_one(qs, "agent"), session=_one(qs, "session"))
+                              agent=agent, session=session, sessionless=sessionless)
             if trace is None:
                 self._send_json({"error": "trace not found"}, 404)
             else:

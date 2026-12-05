@@ -104,6 +104,28 @@ class NamespaceTests(unittest.TestCase):
         self.assertEqual(self.get('/api/traces/a?agent=a')[0], 409)
         self.assertEqual(self.get('/api/traces/a?agent=a&session=other')[1]['spans'][0]['span_id'], 'other')
 
+    def test_sessionless_selector_is_distinct_from_absent_and_empty_session(self):
+        self.span(session=None, span='own')
+        self.span(session='', span='own', input_tokens=300)
+        self.span(agent='b', session=None, span='own', input_tokens=900)
+        status, data = self.get('/api/traces')
+        self.assertEqual(status, 200)
+        self.assertEqual({(t['adapter_id'], t['session_id']) for t in data['traces']},
+                         {('a', None), ('a', ''), ('b', None)})
+        path = '/api/traces/a'
+        self.assertEqual(self.get(path + '?agent=a')[0], 409)
+        for suffix in ('', '&summary=1'):
+            status, trace = self.get(path + '?agent=a&sessionless=1' + suffix)
+            self.assertEqual(status, 200)
+            self.assertEqual((trace['adapter_id'], trace['session_id']), ('a', None))
+            self.assertEqual(trace['spans'][0]['tokens']['input'], 3)
+        for selectors, session, tokens in [('sessionless=1', None, 3), ('session=', '', 300)]:
+            status, span = self.get(path + '/spans/own?agent=a&' + selectors)
+            self.assertEqual(status, 200)
+            self.assertEqual((span['session_id'], span['tokens']['input']), (session, tokens))
+        self.assertEqual(self.get(path + '?sessionless=1')[0], 409)
+        self.assertEqual(self.get(path + '?agent=a&sessionless=1&session=')[0], 404)
+
     def test_trace_adapter_choices_are_independent_of_filters_and_page(self):
         self.span(agent='b')
         self.span(agent='a', span='first')
