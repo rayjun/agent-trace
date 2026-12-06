@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from bisect import bisect_right
 from datetime import datetime, timezone
 from typing import Any
 
@@ -596,8 +597,8 @@ def session_detail(store: TraceStore, session_id: str, *,
     for turn in turns:
         begin, finish = turn["start"], turn["end"]
         if begin and finish:
-            turn["interrupted"] = any(
-                begin < other < finish for other in starts)
+            next_start = bisect_right(starts, begin)
+            turn["interrupted"] = next_start < len(starts) and starts[next_start] < finish
 
     # Statistics over the turns we can trust. A turn whose window contains
     # another turn's start was interrupted, so its wall clock is partly a gap;

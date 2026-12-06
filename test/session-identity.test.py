@@ -197,6 +197,31 @@ class SessionIdentity(unittest.TestCase):
         self.assertEqual(recent["collision"]["name"], "trace")
         self.assertEqual(recent["collision"]["span_count"], 1)
 
+    def test_session_interruption_uses_strict_window_boundaries(self):
+        self.session()
+        stamp = "2026-11-12T00:00:{:02d}.000Z".format
+        windows = (
+            ("adjacent", 0, 2, 2000),
+            ("same-start", 0, 1, 1000),
+            ("end-only", None, 1, None),
+            ("interrupted", 2, 6, 4000),
+            ("open-inside", 4, None, None),
+            ("last", 6, 7, 1000),
+        )
+        for trace, start, end, duration in windows:
+            self.span(trace=trace, span=trace, kind="task", ended=int(end is not None),
+                      start_ts=stamp(start) if start is not None else None,
+                      end_ts=stamp(end) if end is not None else None, duration_ms=duration)
+        detail = query.session_detail(self.store, "same")
+        assert detail is not None
+        flags = {row["trace_id"]: row["interrupted"] for row in detail["turns"]
+                 if "interrupted" in row}
+        self.assertEqual(flags, {"adjacent": False, "same-start": False,
+                                 "interrupted": True, "last": False})
+        self.assertEqual(detail["work_excluded_turns"], 1)
+        self.assertEqual(detail["work_ms"], 4000)
+        self.assertEqual(detail["outside_ms"], 3000)
+
     def test_trace_pagination_orders_timestamp_ties_by_full_identity(self):
         rows = [("b", "same", "trace"), ("a", "same", "trace"), ("a", "other", "trace"),
                 ("a", "same", "earlier-id"), ("a", None, "trace")]
