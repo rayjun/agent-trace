@@ -647,13 +647,50 @@ test("span clicks read from the current snapshot and a pending refresh keeps the
   assert.match(ui.els.app.innerHTML, /data-pane="input" style="display:block"/);
 });
 
-test("a deep-linked span omitted from the waterfall still opens its detail", async () => {
+function waterfallRows(html) {
+  return [...html.matchAll(/class="wf-row [^"]*" data-span="([^"]+)"\s*>\s*<div class="wf-name" style="padding-left:(\d+)px"/g)]
+    .map(([, id, indent]) => [id, Number(indent)]);
+}
+
+test("the waterfall keeps normal trees ordered and shows every span in a parent cycle", async () => {
   const ui = traceFixture("#/trace/shared?span=second%2F2");
-  ui.snapshot.spans[0].parent_span_id = "second/2";
-  ui.snapshot.spans[1].parent_span_id = "first";
+  const span = (id, parent_span_id, hour) => ({
+    ...ui.makeSpan(id, `${id} output`), parent_span_id, start: `2026-11-27T${hour}:00:00Z`,
+  });
+  ui.snapshot.spans = [
+    span("branch", "first", "00"),
+    span("late child", "root", "06"),
+    span("orphan", "absent", "05"),
+    span("first", "second/2", "02"),
+    span("root", null, "01"),
+    span("second/2", "first", "03"),
+    span("early child", "root", "04"),
+  ];
   await ui.router();
-  assert.doesNotMatch(ui.els.app.innerHTML, /wf-row |not in this trace snapshot/);
-  assert.match(ui.els.app.innerHTML, /<h2>.*second\/2/);
+  const html = ui.els.app.innerHTML;
+  assert.deepEqual(waterfallRows(html), [
+    ["root", 0], ["early child", 16], ["late child", 16], ["orphan", 0],
+    ["first", 0], ["branch", 16], ["second/2", 16],
+  ]);
+  assert.match(html, /wf-row selected" data-span="second\/2"/);
+  assert.match(html, /<h2>.*second\/2/);
+  ui.rows[0].click();
+  assert.match(ui.els["span-detail"].innerHTML, /<h2>.*first/);
+});
+
+test("the waterfall renders deeply nested spans without hiding their names behind indentation", async () => {
+  const count = 6000;
+  const ui = traceFixture(`#/trace/shared?span=span-${count - 1}`);
+  ui.snapshot.spans = Array.from({ length: count }, (_, i) => ({
+    ...ui.makeSpan(`span-${i}`, ""), parent_span_id: i ? `span-${i - 1}` : null,
+  }));
+  await ui.router();
+  const html = ui.els.app.innerHTML;
+  const rows = waterfallRows(html);
+  assert.equal(rows.length, count);
+  assert.ok(rows.every(([id], i) => id === `span-${i}`));
+  assert.equal(rows.at(-1)[1], 128);
+  assert.match(html, new RegExp(`wf-row selected" data-span="span-${count - 1}"`));
 });
 
 test("a missing deep-linked span remains selected if it later appears, without falling back to another span", async () => {

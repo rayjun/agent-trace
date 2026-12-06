@@ -327,14 +327,36 @@ function buildRows(spans) {
     }
   }
   const rows = [];
-  const walk = (s, depth) => {
-    rows.push({ span: s, depth });
-    (children.get(s.span_id) || [])
-      .sort((a, b) => (a.start || "").localeCompare(b.start || ""))
-      .forEach(c => walk(c, depth + 1));
+  const visited = new Set();
+  const byStart = (a, b) => (a.start || "").localeCompare(b.start || "");
+  const walk = root => {
+    const stack = [{ span: root, depth: 0 }];
+    while (stack.length) {
+      const row = stack.pop();
+      const id = row.span.span_id;
+      if (visited.has(id)) continue;
+      visited.add(id);
+      rows.push(row);
+      const kids = children.get(id);
+      if (!kids) continue;
+      kids.sort(byStart);
+      for (let i = kids.length - 1; i >= 0; i--) {
+        stack.push({ span: kids[i], depth: row.depth + 1 });
+      }
+    }
   };
-  roots.sort((a, b) => (a.start || "").localeCompare(b.start || ""))
-    .forEach(r => walk(r, 0));
+  roots.sort(byStart).forEach(walk);
+  for (const span of spans) {
+    if (visited.has(span.span_id)) continue;
+    // Remaining spans lead to a cycle. Start on it so branches stay attached.
+    let root = span;
+    const ancestors = new Set();
+    while (!ancestors.has(root.span_id)) {
+      ancestors.add(root.span_id);
+      root = byId.get(root.parent_span_id);
+    }
+    walk(root);
+  }
   return rows;
 }
 
@@ -380,7 +402,7 @@ async function renderTraceDetail(traceId, view = {}) {
       <h2>waterfall</h2>
       ${rows.map(({ span, depth }) => `
         <div class="wf-row ${span.span_id === view.span ? "selected" : ""}" data-span="${esc(span.span_id)}">
-          <div class="wf-name" style="padding-left:${depth * 16}px">
+          <div class="wf-name" style="padding-left:${Math.min(depth, 8) * 16}px">
             ${kindDot(span.kind)}<span>${esc(span.name)}</span>
             ${span.synthetic ? '<span class="note">synthetic</span>' : ""}
             ${span.status === "error" ? '<span class="badge error">err</span>' : ""}
