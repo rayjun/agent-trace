@@ -327,15 +327,23 @@ def export_trace(trace: dict[str, Any],
         for s in (trace.get("spans") or [])]
 
     events = list(trace.get("events") or [])
-    root: dict[str, Any] | None = None
+    event_carrier: dict[str, Any] | None = None
+    container_span: dict[str, Any] | None = None
     if events:
-        root = next((s for s in spans if s.get("kind") == "task"), None)
-        if root is None:
+        event_carrier = next((s for s in spans if s.get("kind") == "task"), None)
+        if event_carrier is None:
             # Events for a trace with no span to hang them on: OTLP has no
             # event-only concept, so an explicitly-marked CONTAINER span
             # carries them. Import drops the container and keeps the events.
-            root = {
-                "span_id": f"{trace_id}#events",
+            used_ids = {s["span_id"] for s in spans}
+            base_id = f"{trace_id}#events"
+            container_id = base_id
+            suffix = 1
+            while container_id in used_ids:
+                container_id = f"{base_id}:{suffix}"
+                suffix += 1
+            container_span = {
+                "span_id": container_id,
                 "trace_id": trace_id,
                 "parent_span_id": None,
                 "kind": "chain", "name": "agenttrace/events",
@@ -345,18 +353,12 @@ def export_trace(trace: dict[str, Any],
                 "input": None, "output": None, "error": None,
                 "tokens": {}, "model": None, "synthetic": True,
             }
-            spans.append(root)
-    root_id = root["span_id"] if root else None
+            spans.append(container_span)
+            event_carrier = container_span
 
     otlp_spans = []
     for span in spans:
-        # `.get('attributes') or {}` — the key can EXIST with value None
-        # (an unclosed, attribute-less span, i.e. exactly a crashed run), and
-        # `or {}` is the difference between exporting it and crashing on it.
-        is_container = bool((span.get("attributes") or {}).get("container")) or \
-            span.get("name") == "agenttrace/events"
-        span_events = ([e for e in events]
-                       if root_id and span["span_id"] == root_id else [])
+        span_events = events if span is event_carrier else []
         envelope = {
             "agent_version": next(
                 (s.get("agent_version") for s in spans
@@ -366,7 +368,7 @@ def export_trace(trace: dict[str, Any],
                  if s.get("observed_at")), None),
         }
         otlp_spans.append(_otlp_span(
-            span, adapter_id, session_id, span_events, container=is_container,
+            span, adapter_id, session_id, span_events, container=span is container_span,
             envelope=envelope, halves=halves_by_span.get(span["span_id"])))
 
     return {"resourceSpans": [{

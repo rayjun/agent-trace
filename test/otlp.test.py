@@ -224,6 +224,35 @@ def export_fixture(trace_id: str, adapter_id: str, session_id: str | None) -> di
                        "start": TS % 0, "end": TS % 1, "status": "ok"}]}
 
 
+collision = export_fixture("collision", "hermes", "s1")
+work = collision["spans"][0]
+collision["spans"] = [
+    {**work, "span_id": "collision#events", "name": "agenttrace/events"},
+    {**work, "span_id": "collision#events:1", "attributes": {"container": True}},
+]
+collision.update(start=TS % 0, end=TS % 1, events=[
+    {"name": "checkpoint", "span_id": "collision#events", "ts": TS % 1,
+     "event_id": "checkpoint-id"},
+])
+collision_payload = export_trace(collision)
+collision_spans = collision_payload["resourceSpans"][0]["scopeSpans"][0]["spans"]
+check("exported event carrier has its own span ID",
+      len(collision_spans) == len({s["spanId"] for s in collision_spans}) == 3)
+check("only the generated span is marked as the event container",
+      [attrs_of(s).get("agent_trace.container") for s in collision_spans]
+      == [None, None, {"boolValue": True}])
+collision_back = import_payload(collision_payload)
+check("spans with container-like names or attributes survive the round trip",
+      [(e["span_id"], e["type"], e["span"]["name"], e["span"].get("attributes"))
+       for e in collision_back if e["type"] != "event"] == [
+           (s["span_id"], kind, s["name"], s.get("attributes"))
+           for s in collision["spans"] for kind in ("span_start", "span_end")
+       ] and all(not validate_event(e) for e in collision_back))
+check("event on the carrier returns once with its original owner",
+      [(e["event_id"], e["span_id"]) for e in collision_back if e["type"] == "event"]
+      == [("checkpoint-id", "collision#events")])
+
+
 batch = [export_fixture("t1", "hermes", "s1"),
          export_fixture("t2", "hermes", "s1"),
          export_fixture("t3", "hermes", "s2"),
