@@ -48,10 +48,10 @@ class RetryLoops:
                          ["trace has no spans or events"], confidence=0.0)
         loops: list[str] = []
         run: list[dict[str, Any]] = []
+        run_key: tuple[Any, str] | None = None
         for span in trace.tool_spans + [None]:  # sentinel flushes the tail
-            key = (span and span.get("name"), span and _args_key(span))
-            prev = (run[-1].get("name"), _args_key(run[-1])) if run else None
-            if span is not None and key == prev:
+            key = (span.get("name"), _args_key(span)) if span is not None else None
+            if span is not None and key == run_key:
                 run.append(span)
             else:
                 if (len(run) >= self.threshold
@@ -60,6 +60,7 @@ class RetryLoops:
                         f"{run[0]['name']} x{len(run)} failing identically "
                         f"({run[0]['span_id']}..{run[-1]['span_id']})")
                 run = [span] if span is not None else []
+                run_key = key
         if loops:
             return Score(self.evaluator_id, self.kind, 0.0, False, loops,
                          confidence=min(1.0, 0.4 + 0.2 * len(loops)))

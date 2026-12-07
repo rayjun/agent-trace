@@ -173,6 +173,31 @@ def tool_span(i, name, arg, status):
             "input": {"args": {"path": arg}}, "status": status}
 
 
+class ArgsCountingSpan(dict):
+    input_reads = 0
+
+    def get(self, key, default=None):
+        if key == "input":
+            ArgsCountingSpan.input_reads += 1
+        return super().get(key, default)
+
+
+loop_tools = [ArgsCountingSpan(tool_span(i, "read", "a", "error")) for i in range(256)]
+loop_tools.extend(ArgsCountingSpan(tool_span(i, "read", "b", "ok" if i == 259 else "error"))
+                  for i in range(256, 260))
+loop_tools.extend(ArgsCountingSpan(tool_span(i, "write", "b", "error"))
+                  for i in range(260, 263))
+loop_score = rl.evaluate(example, TraceView({"spans": loop_tools}))
+check("retry_loops: report complete failing runs in order, including the tail",
+      not loop_score.passed and loop_score.score == 0.0 and loop_score.evidence == [
+          "read x256 failing identically (tool-0..tool-255)",
+          "write x3 failing identically (tool-260..tool-262)",
+      ], str(loop_score.to_dict()))
+check("retry_loops: fingerprint tool arguments once per span",
+      ArgsCountingSpan.input_reads == len(loop_tools),
+      f"{ArgsCountingSpan.input_reads} reads for {len(loop_tools)} tool spans")
+
+
 recovery_tools = [tool_span(i, *call) for i, call in enumerate([
     ("write", "b", "ok"),
     ("read", "a", "error"),
