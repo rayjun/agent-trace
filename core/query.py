@@ -297,14 +297,14 @@ def get_trace(store: TraceStore, trace_id: str, *,
     session_id = rows[0]["session_id"]
     if session_id:
         starts = [r["start_ts"] for r in store.query(
-            "SELECT DISTINCT trace_id, MIN(start_ts) AS start_ts FROM spans"
+            "SELECT MIN(start_ts) AS start_ts FROM spans"
             " WHERE session_id = ? AND adapter_id = ? AND trace_id != ? AND start_ts IS NOT NULL"
-            " GROUP BY trace_id", (session_id, adapter, trace_id))]
+            " GROUP BY trace_id ORDER BY start_ts", (session_id, adapter, trace_id))]
     for span in spans:
         begin, finish = span.get("start"), span.get("end")
         if begin and finish:
-            span["duration_suspect"] = any(begin < other < finish
-                                          for other in starts)
+            next_start = bisect_right(starts, begin)
+            span["duration_suspect"] = next_start < len(starts) and starts[next_start] < finish
 
     workspace = _session_workspace(store, rows[0]["session_id"],
                                    [s.get("resource") for s in spans], adapter)

@@ -222,6 +222,32 @@ class SessionIdentity(unittest.TestCase):
         self.assertEqual(detail["work_ms"], 4000)
         self.assertEqual(detail["outside_ms"], 3000)
 
+    def test_trace_duration_flags_use_other_traces_first_start_in_same_namespace(self):
+        stamp = "2026-11-12T00:00:{:02d}.000Z".format
+        for span, start, end in (
+            ("boundary-only", 10, 20),
+            ("interrupted", 20, 40),
+            ("own-spans-only", 40, 50),
+            ("start-only", 41, None),
+            ("end-only", None, 42),
+        ):
+            self.span(trace="target", span=span,
+                      start_ts=stamp(start) if start is not None else None,
+                      end_ts=stamp(end) if end is not None else None,
+                      ended=int(end is not None))
+        self.span(trace="a-later", span="point-inside", start_ts=stamp(35), end_ts=None, ended=0)
+        self.span(trace="b-boundaries", span="at-start", start_ts=stamp(10), end_ts=stamp(10))
+        self.span(trace="b-boundaries", span="not-first", start_ts=stamp(15), end_ts=stamp(15))
+        self.span(trace="c-adjacent", span="at-end", start_ts=stamp(20), end_ts=stamp(20))
+        for sid, agent in (("same", "b"), ("foreign", "a")):
+            self.span(sid, agent, trace="foreign", start_ts=stamp(16), end_ts=stamp(16))
+        detail = query.get_trace(self.store, "target")
+        assert detail is not None
+        flags = {span["span_id"]: span["duration_suspect"] for span in detail["spans"]
+                 if "duration_suspect" in span}
+        self.assertEqual(flags, {"boundary-only": False, "interrupted": True,
+                                 "own-spans-only": False})
+
     def test_trace_pagination_orders_timestamp_ties_by_full_identity(self):
         rows = [("b", "same", "trace"), ("a", "same", "trace"), ("a", "other", "trace"),
                 ("a", "same", "earlier-id"), ("a", None, "trace")]
