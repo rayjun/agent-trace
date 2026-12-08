@@ -224,6 +224,35 @@ def export_fixture(trace_id: str, adapter_id: str, session_id: str | None) -> di
                        "start": TS % 0, "end": TS % 1, "status": "ok"}]}
 
 
+class MissingObservedAt:
+    def __init__(self) -> None:
+        self.lookups = 0
+
+    def __bool__(self) -> bool:
+        self.lookups += 1
+        return False
+
+
+large_trace = export_fixture("large", "hermes", "s1")
+missing_observed_at = MissingObservedAt()
+large_trace["spans"] = [
+    {**large_trace["spans"][0], "span_id": f"work:{i}",
+     "observed_at": missing_observed_at}
+    for i in range(128)
+]
+large_trace["spans"][-1].update(observed_at=TS % 2, agent_version="2.0")
+large_payload = export_trace(large_trace)
+large_spans = large_payload["resourceSpans"][0]["scopeSpans"][0]["spans"]
+check("export scans for envelope metadata at most once per span",
+      missing_observed_at.lookups <= len(large_spans),
+      str(missing_observed_at.lookups))
+check("all spans still receive the same fallback envelope metadata",
+      len(large_spans) == len(large_trace["spans"])
+      and all(attrs_of(s).get("agent_trace.observed_at") == {"stringValue": TS % 2}
+              and attrs_of(s).get("agent_trace.agent_version") == {"stringValue": "2.0"}
+              for s in large_spans))
+
+
 collision = export_fixture("collision", "hermes", "s1")
 work = collision["spans"][0]
 collision["spans"] = [

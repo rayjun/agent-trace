@@ -356,17 +356,17 @@ def export_trace(trace: dict[str, Any],
             spans.append(container_span)
             event_carrier = container_span
 
+    envelope = {
+        "agent_version": next(
+            (s.get("agent_version") for s in spans
+             if s.get("agent_version")), None),
+        "observed_at": next(
+            (s.get("observed_at") for s in spans
+             if s.get("observed_at")), None),
+    }
     otlp_spans = []
     for span in spans:
         span_events = events if span is event_carrier else []
-        envelope = {
-            "agent_version": next(
-                (s.get("agent_version") for s in spans
-                 if s.get("agent_version")), None),
-            "observed_at": next(
-                (s.get("observed_at") for s in spans
-                 if s.get("observed_at")), None),
-        }
         otlp_spans.append(_otlp_span(
             span, adapter_id, session_id, span_events, container=span is container_span,
             envelope=envelope, halves=halves_by_span.get(span["span_id"])))
