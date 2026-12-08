@@ -137,6 +137,31 @@ for (const [hash, api] of [
     `${hash} should ask for ${api}, asked for: ${calls}`);
 }
 
+const evaluationTraceId = "demo/turn?step#result%2F";
+for (const [route, endpoint, detail] of [
+  ["dataset", "datasets", { name: "d", version: 1, examples: [
+    { example_id: "x", inputs: { task: "demo" }, metadata: { source_trace_id: evaluationTraceId } },
+  ] }],
+  ["experiment", "experiments", { name: "e", dataset_id: "d", runs: [
+    { example_id: "x", trace_id: evaluationTraceId, status: "ok" },
+  ] }],
+]) {
+  test(`${route} trace link round-trips a trace ID with URL delimiters`, async () => {
+    const ui = load(`#/${route}/demo`, {
+      request: url => url.startsWith(`/api/${endpoint}/demo?`) ? detail : undefined,
+    });
+    await ui.router();
+    const link = ui.els.app.innerHTML.match(/href="(#\/trace\/[^"]+)"/);
+    assert.ok(link, "the evaluation page should render a trace link");
+    ui.location.hash = link[1];
+    await ui.router();
+    const asked = ui.calls.find(url => url.startsWith("/api/traces/"));
+    assert.ok(asked, "the link should open the trace detail API");
+    const path = new URL(asked, "http://localhost").pathname;
+    assert.equal(decodeURIComponent(path.slice("/api/traces/".length)), evaluationTraceId);
+  });
+}
+
 // 5. an unknown route lands on the overview rather than rendering nothing
 {
   const { calls } = await routeFor("#/nonsense");

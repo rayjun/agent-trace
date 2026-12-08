@@ -818,7 +818,7 @@ async function renderDatasetDetail(id) {
         <td>${esc(String((e.inputs || {}).task || JSON.stringify(e.inputs)).slice(0, 90))}</td>
         <td class="mono dim">${esc(e.expected ? JSON.stringify(e.expected).slice(0, 60) : "—")}</td>
         <td class="mono dim">${e.metadata && e.metadata.source_trace_id
-          ? `<a href="#/trace/${esc(e.metadata.source_trace_id)}">${esc(e.metadata.source_trace_id.slice(0, 20))}…</a>` : "—"}</td>
+          ? `<a href="#/trace/${encodeURIComponent(e.metadata.source_trace_id)}">${esc(e.metadata.source_trace_id.slice(0, 20))}…</a>` : "—"}</td>
         </tr>`).join("")}</tbody></table></div>`, "ft-trace", "ft-expected");
   document.getElementById("from-trace").addEventListener("submit", async e => {
     e.preventDefault();
@@ -903,7 +903,7 @@ async function renderExperimentDetail(id) {
       <tbody>${runs.map(r => `
         <tr><td class="mono dim">${esc(r.example_id.slice(0, 10))}</td>
         <td class="mono">${r.trace_id
-          ? `<a href="#/trace/${esc(r.trace_id)}">${esc(r.trace_id.slice(0, 14))}…</a>` : "—"}</td>
+          ? `<a href="#/trace/${encodeURIComponent(r.trace_id)}">${esc(r.trace_id.slice(0, 14))}…</a>` : "—"}</td>
         <td>${badge(r.status)}</td>
         ${evalIds.map(x => {
           const s = (r.scores || {})[x];
