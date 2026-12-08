@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from contextlib import closing
 from pathlib import Path
 import errno
 import json
@@ -11,7 +12,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from core.storage.sqlite_store import TraceStore  # noqa: E402
-from evaluation.datasets import import_jsonl  # noqa: E402
+from evaluation.datasets import add_example, create_dataset, export_jsonl, get_dataset, import_jsonl  # noqa: E402
 
 
 class DatasetImportInput(unittest.TestCase):
@@ -40,6 +41,30 @@ class DatasetImportInput(unittest.TestCase):
                         import_jsonl(store, str(source))
             finally:
                 store.close()
+
+    def test_export_round_trips_unicode_separators(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as folder:
+            with closing(TraceStore(Path(folder) / 'test.db')) as store:
+                dataset = create_dataset(store, '段落\u2029测试', 'first\u2028second')
+                inputs = {'task': 'one\u2028two\u2029three\u0085four'}
+                expected = {'answer': 'a\u2028b'}
+                metadata = {'note': 'a\u2029b'}
+                add_example(store, dataset['dataset_id'], inputs, expected, metadata)
+                exported = export_jsonl(store, dataset['dataset_id'])
+                crlf = exported.replace('\n', '\r\n')
+                source = Path(folder) / 'export.jsonl'
+                source.write_bytes(crlf.encode('utf-8'))
+                for kind, data in [('LF text', exported.rstrip('\n')), ('CRLF text', crlf), ('CRLF file', str(source))]:
+                    with self.subTest(kind=kind):
+                        result = import_jsonl(store, data)
+                        self.assertEqual((result['imported'], result['skipped']), (1, 0))
+                        imported = get_dataset(store, result['dataset_id'])
+                        assert imported is not None
+                        self.assertEqual(imported['name'], dataset['name'])
+                        self.assertEqual(imported['description'], dataset['description'])
+                        example, = imported['examples']
+                        self.assertEqual((example['inputs'], example['expected'], example['metadata']),
+                                         (inputs, expected, metadata))
 
 
 if __name__ == '__main__':

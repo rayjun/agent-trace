@@ -131,7 +131,7 @@ def import_jsonl(store: TraceStore, path_or_text: str,
     text = source.read_text(encoding="utf-8") if is_file else path_or_text
     target = dataset_id
     imported = skipped = 0
-    for line in text.splitlines():
+    for line in text.split("\n"):
         line = line.strip()
         if not line:
             continue
