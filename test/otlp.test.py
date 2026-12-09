@@ -308,6 +308,31 @@ check("batch round trip preserves trace order and exact session ownership",
       and all(not validate_event(e) for e in batch_events))
 check("empty batch exports no resources", export_traces([]) == {"resourceSpans": []})
 
+unnamed_sessions = [export_fixture("shared", "hermes", None),
+                    export_fixture("shared", "hermes", "")]
+unnamed_payload = export_traces(unnamed_sessions)
+unnamed_events = import_payload(unnamed_payload)
+check("batch round trip keeps null and empty session IDs distinct",
+      [(e["trace_id"], e["session_id"], e["type"]) for e in unnamed_events]
+      == [("shared", session, kind) for session in (None, "")
+          for kind in ("span_start", "span_end")]
+      and all(not validate_event(e) for e in unnamed_events))
+
+empty_span = export_trace(unnamed_sessions[1])["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+resource_session = "agent_trace.session_id"
+inherited_group = export_trace(export_fixture("inherited", "hermes", None))["resourceSpans"][0]
+inherited_span = inherited_group["scopeSpans"][0]["spans"][0]
+overridden_events = import_payload({"resourceSpans": [{
+    "resource": {"attributes": [
+        {"key": resource_session, "value": {"stringValue": "resource-session"}},
+    ]},
+    "scopeSpans": [{"spans": [empty_span, inherited_span]}],
+}]})
+check("explicit empty span session overrides resource; missing session inherits",
+      [e["session_id"] for e in overridden_events] == ["", "", "resource-session",
+                                                       "resource-session"]
+      and all(not validate_event(e) for e in overridden_events))
+
 # --- import_file accepts the shapes OTel actually writes ---------------------
 out = td / "exported.otlp.json"
 out.write_text(json.dumps(export_traces([trace]), ensure_ascii=False))

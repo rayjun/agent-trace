@@ -524,7 +524,9 @@ def import_payload(payload: dict[str, Any],
                             or resource.get(f"{ATTR_PREFIX}adapter_id")
                             or adapter_id or "otlp")
         ids = _canonical_ids(attrs, span, fallback_trace=span.get("traceId") or "otlp")
-        session_id = ids["session_id"] or resource.get(f"{ATTR_PREFIX}session_id")
+        session_id = ids["session_id"]
+        if session_id is None:
+            session_id = resource.get(f"{ATTR_PREFIX}session_id")
         body = _canonical_span(attrs, span)
         common: dict[str, Any] = {
             "v": SCHEMA_V2,
