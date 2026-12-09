@@ -377,12 +377,16 @@ async function renderTraceDetail(traceId, view = {}) {
       ? `<p class="dim">span ${esc(view.span)} is not in this trace snapshot</p>`
       : `<p class="dim">no spans in this trace snapshot</p>`;
   };
-  const t0 = t.start, t1 = t.end;
-  const total = Math.max(1, (Date.parse(t1) || 0) - (Date.parse(t0) || 0));
-  const leftPct = s => Math.max(0, ((Date.parse(s.start || s.end) - Date.parse(t0)) / total) * 100);
-  const widthPct = s => {
-    const a = Date.parse(s.start || s.end), b = Date.parse(s.end || s.start);
-    return Math.max(0.5, ((b - a) / total) * 100);
+  const t0 = Date.parse(t.start), t1 = Date.parse(t.end);
+  const total = Math.max(1, t1 - t0);
+  const pct = ts => Math.min(100, Math.max(0, ((ts - t0) / total) * 100));
+  const bar = span => {
+    const start = Date.parse(span.start), end = Date.parse(span.end);
+    const left = pct(Number.isFinite(start) ? start : end);
+    const right = 100 - Math.max(left, pct(Number.isFinite(end) ? end : start));
+    if (!Number.isFinite(right)) return "";
+    return `<div class="wf-bar kind-${esc(span.kind)} ${span.status === "error" ? "error" : ""} ${!span.ended ? "incomplete" : ""}"
+                 style="--wf-start:${left.toFixed(2)}%;--wf-end:${right.toFixed(2)}%"></div>`;
   };
 
   app.innerHTML = `
@@ -409,10 +413,7 @@ async function renderTraceDetail(traceId, view = {}) {
             ${!span.ended ? '<span class="badge incomplete">open</span>' : ""}
             ${span.duration_suspect ? '<span class="badge incomplete" title="another turn of this session started inside this span: its duration is a gap (interruption or resume), not work">duration is a gap</span>' : ""}
           </div>
-          <div class="wf-track">
-            <div class="wf-bar kind-${esc(span.kind)} ${span.status === "error" ? "error" : ""} ${!span.ended ? "incomplete" : ""}"
-                 style="left:${leftPct(span).toFixed(2)}%;width:${widthPct(span).toFixed(2)}%"></div>
-          </div>
+          <div class="wf-track">${bar(span)}</div>
           <div class="wf-dur">${span.duration_suspect ? "~" : ""}${fmtDur(span.duration_ms)}</div>
         </div>`).join("")}
     </div>

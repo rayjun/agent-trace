@@ -703,6 +703,33 @@ test("the waterfall keeps normal trees ordered and shows every span in a parent 
   assert.match(ui.els["span-detail"].innerHTML, /<h2>.*first/);
 });
 
+test("waterfall bars use both time boundaries and keep endpoint spans on the track", async () => {
+  const ui = traceFixture("#/trace/shared");
+  const at = seconds => `2026-11-27T00:00:${seconds}Z`;
+  const span = (id, start, end) => ({ ...ui.makeSpan(id, ""), start, end });
+  Object.assign(ui.snapshot, { start: at("00"), end: at("40"), spans: [
+    span("normal", at("10"), at("30")),
+    span("open", at("20"), null),
+    span("end-only", null, at("40")),
+    span("instant", at("40"), at("40")),
+    span("unknown-time", null, null),
+  ] });
+  await ui.router();
+  const html = ui.els.app.innerHTML;
+  const bars = Object.fromEntries(html.split('data-span="').slice(1).map(row => [
+    row.split('"')[0], row.match(/--wf-start:([\d.]+)%;--wf-end:([\d.]+)%/)?.slice(1).map(Number),
+  ]));
+  assert.deepEqual(bars, {
+    normal: [25, 25], open: [50, 50], "end-only": [100, 0], instant: [100, 0],
+    "unknown-time": undefined,
+  });
+  assert.equal([...html.matchAll(/class="wf-bar /g)].length, 4);
+  const css = readFileSync(new URL("../server/static/style.css", import.meta.url), "utf8");
+  assert.match(css, /left:\s*min\(var\(--wf-start\),\s*calc\(100% - var\(--wf-min\)\)\)/);
+  assert.match(css, /right:\s*var\(--wf-end\)/);
+  assert.match(css, /min-width:\s*var\(--wf-min\)/);
+});
+
 test("the waterfall renders deeply nested spans without hiding their names behind indentation", async () => {
   const count = 6000;
   const ui = traceFixture(`#/trace/shared?span=span-${count - 1}`);

@@ -92,7 +92,12 @@ tr.clickable:hover td { background: #1c2129; }
 .kind-agent { background: var(--agent); } .kind-task { background: var(--task); }
 .kind-chain { background: var(--chain); }
 .wf-track { position: relative; height: 14px; background: #1c2129; border-radius: 3px; }
-.wf-bar { position: absolute; top: 2px; height: 10px; border-radius: 2px; min-width: 3px; opacity: .85; }
+.wf-bar {
+  --wf-min: 3px;
+  position: absolute; top: 2px; height: 10px; border-radius: 2px; opacity: .85;
+  left: min(var(--wf-start), calc(100% - var(--wf-min))); right: var(--wf-end);
+  min-width: var(--wf-min);
+}
 .wf-bar.error { background: var(--error) !important; }
 .wf-bar.incomplete { background: repeating-linear-gradient(45deg, #8b949e, #8b949e 3px, #30363d 3px, #30363d 6px) !important; }
 .wf-dur { text-align: right; color: var(--dim); font-size: 11px; padding-left: 8px; }
