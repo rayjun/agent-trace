@@ -38,7 +38,7 @@ from evaluation import datasets as ds  # noqa: E402
 from evaluation import experiments as ex  # noqa: E402
 from evaluation.evaluators import get_evaluator  # noqa: E402
 from evaluation.model import Example, TraceView  # noqa: E402
-from evaluation.report import report  # noqa: E402
+from evaluation.report import render, report  # noqa: E402
 
 fails: list[str] = []
 
@@ -331,6 +331,34 @@ def check_report_namespaces() -> None:
 
 
 check_report_namespaces()
+
+
+def check_report_zero_duration() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        report_store = TraceStore(Path(tmp) / "report.db")
+        try:
+            empty = report(report_store)
+            check("report has no percentiles without duration samples",
+                  empty["duration_ms"] == {"p50": None, "p95": None}
+                  and "trace duration" not in render(empty))
+            ts = TS % 0
+            for event_type, status in (("span_start", "running"), ("span_end", "ok")):
+                added = report_store.ingest({
+                    "v": 2, "type": event_type, "event_id": event_type,
+                    "ts": ts, "observed_at": ts, "adapter_id": "hermes",
+                    "session_id": "s1", "trace_id": "instant", "span_id": "tool",
+                    "span": {"kind": "tool", "name": "lookup", "status": status},
+                })
+                assert added
+            result = report(report_store)
+            check("report includes zero-millisecond durations in both percentiles",
+                  result["traces"] == 1 and result["duration_ms"] == {"p50": 0, "p95": 0}
+                  and "p50 0ms  p95 0ms" in render(result), str(result["duration_ms"]))
+        finally:
+            report_store.close()
+
+
+check_report_zero_duration()
 
 # --- datasets -----------------------------------------------------------------
 d = ds.create_dataset(store, "coding-tasks", "regression set")

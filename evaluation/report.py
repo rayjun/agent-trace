@@ -148,8 +148,9 @@ def report(store: TraceStore, *, limit: int = 200, agent: str | None = None,
             failed_traces += 1
         for key in tokens:
             tokens[key] += summary["tokens"][key] or 0
-        if summary.get("duration_ms"):
-            durations.append(summary["duration_ms"])
+        duration = summary["duration_ms"]
+        if duration is not None:
+            durations.append(duration)
         for span in trace["spans"]:
             touched = (span.get("attributes") or {}).get("file")
             if touched:
