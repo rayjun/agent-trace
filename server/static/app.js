@@ -573,7 +573,8 @@ async function renderSessionDetail(id) {
   if (!isCurrent()) return;
   if (d.error) { app.innerHTML = `<div class="panel"><h1>error</h1><pre class="body">${esc(d.error)}</pre></div>`; return; }
   const max = Math.max(1, ...d.turns.map(t => t.duration_ms || 0));
-  const total = Math.max(1, d.work_ms || 1);
+  const workShare = t => !t.interrupted && t.duration_ms != null && d.work_ms > 0
+    ? `${((t.duration_ms / d.work_ms) * 100).toFixed(1)}%` : "—";
   const wall = Math.max(1, d.wall_ms || 1);
 
   // Two different numbers, deliberately shown apart: what the agent spent, and
@@ -602,7 +603,8 @@ async function renderSessionDetail(id) {
     <div class="panel">
       <h2>each turn, in order</h2>
       <p class="dim">Bar width is the turn's own duration (the longest turn is
-      full width); the number is its share of agent time.</p>
+      full width). Percentages show shares of trusted turn time; a dash means
+      no share is available.</p>
       ${d.turns.map((t, i) => `
         <div class="turn-row clickable" data-trace="${esc(t.trace_id)}">
           <span class="turn-idx mono dim">${i + 1}</span>
@@ -611,7 +613,7 @@ async function renderSessionDetail(id) {
                   style="width:${Math.max(2, (100 * (t.duration_ms || 0)) / max).toFixed(2)}%"></span>
           </span>
           <span class="turn-dur mono">${fmtDur(t.duration_ms)}</span>
-          <span class="turn-share mono dim">${(((t.duration_ms || 0) / total) * 100).toFixed(1)}%</span>
+          <span class="turn-share mono dim">${workShare(t)}</span>
           <span class="turn-meta dim">${esc((t.start || "").slice(11, 19))} · ${t.spans} spans ·
             ${t.kinds.join("/") || "no spans"}
             ${t.interrupted ? '· <span class="badge incomplete">interrupted (wall time is a gap, not work)</span>' : ""}</span>
@@ -645,7 +647,7 @@ async function renderSessionDetail(id) {
           <td class="mono dim">${i + 1}</td>
           <td class="mono dim">${esc(t.start)}</td>
           <td class="mono">${fmtDur(t.duration_ms)}</td>
-          <td class="mono dim">${(((t.duration_ms || 0) / total) * 100).toFixed(1)}%</td>
+          <td class="mono dim">${workShare(t)}</td>
           <td>${badge(t.status)}</td>
           <td>${t.spans}</td>
           <td class="mono">${fmtTok(t.tokens.input)} / ${fmtTok(t.tokens.output)}</td>

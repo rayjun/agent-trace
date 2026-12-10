@@ -126,6 +126,35 @@ const SESSION = "/Users/ray/.pi/agent/sessions/--slug--/2026-10-17T02-46-10-412Z
     "one decode must give the session id back");
 }
 
+test("session detail only shows work shares for measured, trusted turns", async () => {
+  const durations = [60000, 750, 250, 0, null];
+  const detail = {
+    session_id: "demo", adapter_id: "pi", turn_count: durations.length,
+    work_ms: 1000, wall_ms: 60000, tokens: {},
+    start: "2026-01-01T00:00:00Z", end: "2026-01-01T00:01:00Z",
+    turns: durations.map((duration_ms, i) => ({
+      trace_id: `turn-${i}`, duration_ms, interrupted: i === 0,
+      start: `2026-01-01T00:00:0${i}Z`,
+      status: duration_ms === null ? "incomplete" : "ok", kinds: [], spans: 0, tokens: {},
+    })),
+  };
+  const ui = load("#/session/demo", { request: () => detail });
+  const readShares = async () => {
+    await ui.router();
+    const html = ui.els.app.innerHTML;
+    const bars = [...html.matchAll(/<span class="turn-share mono dim">([^<]+)<\/span>/g)];
+    const rows = [...html.matchAll(/<tr class="clickable" data-trace="turn-\d+">([\s\S]*?)<\/tr>/g)];
+    const table = rows.map(([, row]) => [...row.matchAll(/<td[^>]*>([^<]*)<\/td>/g)][3]?.[1]);
+    return [bars.map(match => match[1]), table];
+  };
+  const expected = ["—", "75.0%", "25.0%", "0.0%", "—"];
+  assert.deepEqual(await readShares(), [expected, expected]);
+  detail.turns = [detail.turns[3]];
+  detail.turn_count = 1;
+  detail.work_ms = 0;
+  assert.deepEqual(await readShares(), [["—"], ["—"]]);
+});
+
 // 4. trace / dataset / experiment routes
 for (const [hash, api] of [
   ["#/trace/abc123", "/api/traces/abc123"],
