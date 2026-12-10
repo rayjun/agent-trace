@@ -616,6 +616,11 @@ def import_payload(payload: dict[str, Any],
 
         for otlp_event in span.get("events") or []:
             event_attrs = _read_attrs(otlp_event.get("attributes"))
+            canonical_attrs = event_attrs.get(f"{ATTR_PREFIX}attributes")
+            attributes = canonical_attrs
+            if event_attrs and all(isinstance(key, str) and not key.startswith(ATTR_PREFIX)
+                                   for key in event_attrs):
+                attributes = event_attrs
             name = (event_attrs.get(f"{ATTR_PREFIX}event_name")
                     or otlp_event.get("name") or "event")
             ts = (event_attrs.get(f"{ATTR_PREFIX}ts")
@@ -629,10 +634,8 @@ def import_payload(payload: dict[str, Any],
                 "event_id": (event_attrs.get(f"{ATTR_PREFIX}event_id")
                              or event_event_id(resolved_adapter, ids["trace_id"],
                                                name, ts,
-                                               json.dumps(event_attrs.get(
-                                                   f"{ATTR_PREFIX}attributes"),
-                                                   sort_keys=True,
-                                                   default=str))),
+                                               json.dumps(canonical_attrs, sort_keys=True,
+                                                          default=str))),
                 "type": "event",
                 "ts": ts,
                 "observed_at": (event_attrs.get(f"{ATTR_PREFIX}observed_at")
@@ -643,8 +646,7 @@ def import_payload(payload: dict[str, Any],
                 "privacy": event_attrs.get(f"{ATTR_PREFIX}privacy"),
                 "source": event_attrs.get(f"{ATTR_PREFIX}source"),
                 "agent_version": event_attrs.get(f"{ATTR_PREFIX}agent_version"),
-                "event": {"name": name,
-                          "attributes": event_attrs.get(f"{ATTR_PREFIX}attributes")},
+                "event": {"name": name, "attributes": attributes},
             }
             events.append(event)
     return events

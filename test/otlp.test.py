@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT))
 
 from adapters.otlp import export_trace, export_traces, import_file, import_payload  # noqa: E402
 from core.query import get_trace, list_traces  # noqa: E402
-from core.schema.model import validate_event  # noqa: E402
+from core.schema.model import event_event_id, validate_event  # noqa: E402
 from core.storage.indexer import Indexer  # noqa: E402
 from core.storage.sqlite_store import TraceStore  # noqa: E402
 
@@ -174,7 +174,14 @@ foreign = {"resourceSpans": [{
         "name": "chat gpt-4o", "kind": 3,
         "startTimeUnixNano": "1760695200000999999",
         "endTimeUnixNano": "1760695200999999999",
-        "events": [{"name": "checkpoint", "timeUnixNano": 1760695200499999999}],
+        "events": [{
+            "name": "checkpoint", "timeUnixNano": 1760695200499999999,
+            "attributes": [
+                {"key": "attempt", "value": {"intValue": "0"}},
+                {"key": "cached", "value": {"boolValue": False}},
+                {"key": "stage", "value": {"stringValue": "decode"}},
+            ],
+        }],
         "attributes": [
             {"key": "gen_ai.operation.name", "value": {"stringValue": "chat"}},
             {"key": "gen_ai.request.model", "value": {"stringValue": "gpt-4o"}},
@@ -204,6 +211,23 @@ check("foreign times truncate to milliseconds without crossing boundaries",
       ], str(foreign_times))
 check("absent session stays absent (not invented)",
       foreign_events[0].get("session_id") is None)
+checkpoint = {"name": "checkpoint",
+              "attributes": {"attempt": 0, "cached": False, "stage": "decode"}}
+check("foreign OTLP event attributes are imported",
+      foreign_events[-1]["event"] == checkpoint)
+check("foreign OTLP event keeps its existing import identity",
+      foreign_events[-1]["event_id"] == event_event_id(
+          "my-otel-app", "otlp:" + "1" * 32, "checkpoint", "2025-10-17T10:00:00.499Z",
+          "null"))
+for e in foreign_events:
+    store.ingest(e)
+foreign_trace = get_trace(store, foreign_events[0]["trace_id"], agent="my-otel-app")
+assert foreign_trace is not None
+reexported_events = [e for e in import_payload(export_trace(foreign_trace))
+                     if e["type"] == "event"]
+check("foreign event attributes and identity survive storage and OTLP re-export",
+      [(e["event"], e["event_id"], e["span_id"]) for e in reexported_events]
+      == [(checkpoint, foreign_events[-1]["event_id"], foreign_events[-1]["span_id"])])
 
 failed_foreign = {"resourceSpans": [{"scopeSpans": [{"spans": [{
     "traceId": "3" * 32, "spanId": "4" * 16, "name": "execute_tool",
