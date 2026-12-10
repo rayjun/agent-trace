@@ -42,6 +42,24 @@ class DatasetImportInput(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_import_skips_non_object_rows_and_keeps_later_examples(self):
+        rows = [
+            {'type': 'dataset', 'name': 'mixed'},
+            {'type': 'example', 'inputs': {'task': 'before'}},
+            None, [], 'text', 42, False,
+            {'type': 'example', 'inputs': {'task': 'after'}},
+        ]
+        text = '\n'.join(json.dumps(row) for row in rows)
+        with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as folder:
+            with closing(TraceStore(Path(folder) / 'test.db')) as store:
+                result = import_jsonl(store, text)
+                self.assertEqual((result['imported'], result['skipped']), (2, 5))
+                dataset = get_dataset(store, result['dataset_id'])
+                assert dataset is not None
+                self.assertEqual(dataset['name'], 'mixed')
+                self.assertCountEqual([ex['inputs']['task'] for ex in dataset['examples']],
+                                      ['before', 'after'])
+
     def test_export_round_trips_unicode_separators(self):
         with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as folder:
             with closing(TraceStore(Path(folder) / 'test.db')) as store:

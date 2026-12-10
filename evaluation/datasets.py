@@ -140,6 +140,9 @@ def import_jsonl(store: TraceStore, path_or_text: str,
         except json.JSONDecodeError:
             skipped += 1
             continue
+        if not isinstance(rec, dict):
+            skipped += 1
+            continue
         if rec.get("type") == "dataset" and target is None:
             target = create_dataset(store, rec.get("name") or "imported",
                                     rec.get("description") or "")["dataset_id"]
