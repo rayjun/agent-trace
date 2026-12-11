@@ -66,7 +66,8 @@ traces_dir.mkdir()
     v1("llm_response", 4, ts="2026-10-17T10:00:04.999Z", request_id="r1", model="gpt-4o",
        response={"content": "done",
                  "usage": {"input_tokens": 300, "output_tokens": 40,
-                           "cache_read_tokens": 100}},
+                           "cache_read_tokens": 100, "cache_write_tokens": 25,
+                           "total_tokens": 340}},
        duration_ms=1200),
     v1("llm_request", 5, request_id="orphan", model="gpt-4o"),  # never ends
 ]) + "\n", encoding="utf-8")
@@ -129,9 +130,14 @@ check("kind/name survive",
 check("terminal statuses survive",
       {e["span"]["status"] for e in round_tripped if e["type"] == "span_end"}
       == {"ok", "error"})
-check("usage survives",
-      any((e["span"].get("attributes") or {}).get("usage", {}).get("input_tokens")
-          == 300 for e in round_tripped if e["type"] == "span_end"))
+projected_usage = {"input_tokens": 300, "output_tokens": 40, "cache_read_tokens": 100,
+                   "cache_write_tokens": 25, "total_tokens": 340}
+check("projected LLM span retains the full usage bag before export",
+      any((s.get("attributes") or {}).get("usage") == projected_usage
+          for s in observed if s["kind"] == "llm"))
+check("projection-only OTLP round trip preserves the full usage bag",
+      any((e["span"].get("attributes") or {}).get("usage") == projected_usage
+          for e in round_tripped if e["type"] == "span_end" and e["span"]["kind"] == "llm"))
 check("tool error message survives",
       any((e["span"].get("error") or {}).get("message") == "rc=1"
           for e in round_tripped if e["type"] == "span_end"))

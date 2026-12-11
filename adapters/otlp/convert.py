@@ -488,13 +488,12 @@ def _canonical_span(attrs: dict[str, Any], span: dict[str, Any]) -> dict[str, An
         attributes["usage"] = usage
     if attrs.get(f"{ATTR_PREFIX}synthetic"):
         attributes["synthetic"] = True
-    # The flat keys above are derived (interop); a per-half bag, when present,
-    # is the original and therefore wins.
-    for source_key in (f"{ATTR_PREFIX}span_attributes",
-                       f"{ATTR_PREFIX}attributes"):
+    # The flat keys above are derived (interop); the canonical span bag wins.
+    for source_key in (f"{ATTR_PREFIX}attributes",
+                       f"{ATTR_PREFIX}span_attributes"):
         blob = attrs.get(source_key)
         if isinstance(blob, dict):
-            attributes = {**blob, **attributes}
+            attributes.update(blob)
 
     return {
         "kind": kind,
