@@ -20,6 +20,7 @@ import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 
 #: The suite talks to a server on 127.0.0.1, and `urllib` sends that through
 #: `http_proxy` when the shell exports one — so the assertions were comparing
@@ -37,6 +38,7 @@ from core.storage.sqlite_store import TraceStore  # noqa: E402
 from evaluation import datasets as ds  # noqa: E402
 from evaluation import experiments as ex  # noqa: E402
 from evaluation.evaluators import get_evaluator  # noqa: E402
+from evaluation.evaluators.llm_judge import TaskCompletionJudge  # noqa: E402
 from evaluation.model import Example, TraceView  # noqa: E402
 from evaluation.report import render, report  # noqa: E402
 
@@ -255,7 +257,8 @@ fa = get_evaluator("traj:first_action_latency")
 check("first_action_latency: A acts in 1 min",
       fa.evaluate(example, view_a).passed)
 
-judge = get_evaluator("judge:task_completion")
+with patch.dict("os.environ", {"AGENTTRACE_JUDGE_BASE_URL": "", "AGENTTRACE_JUDGE_MODEL": ""}):
+    judge = get_evaluator("judge:task_completion")
 sj = judge.evaluate(example, view_a)
 check("judge unconfigured -> confidence 0 + error, no fake verdict",
       sj.confidence == 0.0 and sj.error and not sj.passed)
@@ -418,6 +421,35 @@ check("compare produces per-evaluator deltas",
       cmp["deltas"]["det:tests_pass"]["delta"] == 0.0)
 check("playback pricing reflects traces, not declarations (same traces -> 0)",
       cmp["cost_delta"] == 0.0)
+
+judge_id = "judge:task_completion"
+judge_exp = ex.create_experiment(store, "abstaining judge", d["dataset_id"], [judge_id])
+stubbed_judge = TaskCompletionJudge({"base_url": "http://127.0.0.1:1/v1", "model": "stub"})
+with patch.object(ex, "get_evaluator", return_value=stubbed_judge), patch.object(
+    stubbed_judge, "_call", side_effect=[
+        {"completed": True, "confidence": 0},
+        {"completed": False, "confidence": 0.0},
+    ],
+):
+    judge_summary = ex.run_experiment(store, judge_exp["experiment_id"])
+judge_result = ex.get_experiment(store, judge_exp["experiment_id"])
+assert judge_result is not None
+judge_runs = judge_result["runs"]
+check("judge records explicit zero as confidence 0 without an error",
+      len(judge_runs) == 2 and all(
+          r["scores"][judge_id]["confidence"] == 0.0
+          and not r["scores"][judge_id].get("error") for r in judge_runs))
+check("judge abstentions do not skew experiment pass rates",
+      judge_summary["scored"] == 0 and judge_summary["pass_rate"] is None
+      and judge_summary["no_signal"] == 2
+      and judge_summary["per_evaluator"][judge_id]["no_signal"] == 2)
+
+for verdict, expected_confidence in (({}, 0.5), ({"confidence": None}, 0.5),
+                                     ({"confidence": 0.8}, 0.8)):
+    with patch.object(stubbed_judge, "_call", return_value={"completed": True, **verdict}):
+        score = stubbed_judge.evaluate(example, view_a)
+    check(f"judge preserves confidence behavior for {verdict}",
+          score.passed and score.confidence == expected_confidence)
 
 # --- HTTP routes ----------------------------------------------------------------
 from server.main import make_server  # noqa: E402

@@ -65,7 +65,7 @@ Judge whether the task was completed. Answer with ONLY a JSON object:
 class TaskCompletionJudge:
     evaluator_id = "judge:task_completion"
     kind = _KIND
-    version = "1"
+    version = "2"
     description = "an LLM judges task completion from the trace summary"
 
     def __init__(self, config: dict | None = None) -> None:
@@ -119,7 +119,8 @@ class TaskCompletionJudge:
             return Score(self.evaluator_id, self.kind, 0.0, False,
                          [msg], confidence=0.0, error=msg)
         completed = bool(verdict.get("completed"))
-        confidence = float(verdict.get("confidence") or 0.5)
+        raw_confidence = verdict.get("confidence")
+        confidence = 0.5 if raw_confidence is None else float(raw_confidence)
         return Score(self.evaluator_id, self.kind,
                      1.0 if completed else 0.0, completed,
                      [str(verdict.get("reasoning", ""))[:500]],
