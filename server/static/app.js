@@ -60,7 +60,8 @@ function fmtDur(ms) {
   if (ms == null) return "—";
   if (ms < 1000) return `${ms}ms`;
   if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
-  return `${Math.floor(ms / 60000)}m${String(Math.round(ms / 1000) % 60).padStart(2, "0")}s`;
+  const seconds = Math.round(ms / 1000);
+  return `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, "0")}s`;
 }
 function fmtTok(n) {
   if (n == null) return "—";

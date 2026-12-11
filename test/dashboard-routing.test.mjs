@@ -113,6 +113,25 @@ const SESSION = "/Users/ray/.pi/agent/sessions/--slug--/2026-10-17T02-46-10-412Z
   assert.ok(/id="f-agent"/.test(html), "the filter controls should be rendered");
 }
 
+test("trace durations carry rounded seconds into the next minute", async () => {
+  const cases = [
+    [null, "—"], [0, "0ms"], [1250, "1.3s"], [60000, "1m00s"],
+    [119499, "1m59s"], [119500, "2m00s"], [120000, "2m00s"],
+    [179750, "3m00s"],
+  ];
+  const traces = cases.map(([duration_ms], i) => ({
+    trace_id: `trace-${i}`, adapter_id: "pi", name: "turn", status: "ok",
+    span_count: 1, tokens: {}, duration_ms,
+  }));
+  const { router, els } = load("#/traces", {
+    request: () => ({ traces, total: traces.length }),
+  });
+  await router();
+  const durations = [...els.app.innerHTML.matchAll(/<td class="mono">([^<]*)<\/td>\s*<\/tr>/g)]
+    .map(([, duration]) => duration);
+  assert.deepEqual(durations, cases.map(([, formatted]) => formatted));
+});
+
 // 3. a session id with slashes: escaped ONCE, never twice
 {
   const { calls } = await routeFor(`#/session/${encodeURIComponent(SESSION)}`);
