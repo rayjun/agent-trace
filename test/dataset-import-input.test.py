@@ -60,6 +60,27 @@ class DatasetImportInput(unittest.TestCase):
                 self.assertCountEqual([ex['inputs']['task'] for ex in dataset['examples']],
                                       ['before', 'after'])
 
+    def test_export_round_trips_empty_inputs(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as folder:
+            with closing(TraceStore(Path(folder) / 'test.db')) as store:
+                dataset = create_dataset(store, 'expected-only')
+                expected = {'tests_pass': True}
+                metadata = {'source_trace_id': 'fixture'}
+                add_example(store, dataset['dataset_id'], {}, expected, metadata)
+                exported = export_jsonl(store, dataset['dataset_id'])
+                invalid = [
+                    {'type': 'example'},
+                    {'type': 'example', 'inputs': None},
+                    {'type': 'example', 'inputs': []},
+                ]
+                result = import_jsonl(store, exported + '\n'.join(map(json.dumps, invalid)))
+                self.assertEqual((result['imported'], result['skipped']), (1, 3))
+                imported = get_dataset(store, result['dataset_id'])
+                assert imported is not None
+                example, = imported['examples']
+                self.assertEqual((example['inputs'], example['expected'], example['metadata']),
+                                 ({}, expected, metadata))
+
     def test_export_round_trips_unicode_separators(self):
         with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as folder:
             with closing(TraceStore(Path(folder) / 'test.db')) as store:

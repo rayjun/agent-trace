@@ -150,7 +150,7 @@ def import_jsonl(store: TraceStore, path_or_text: str,
             if target is None:
                 target = create_dataset(store, "imported")["dataset_id"]
             inputs = rec.get("inputs")
-            if not isinstance(inputs, dict) or not inputs:
+            if not isinstance(inputs, dict):
                 skipped += 1
                 continue
             add_example(store, target, inputs, rec.get("expected"),
