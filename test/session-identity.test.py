@@ -222,6 +222,26 @@ class SessionIdentity(unittest.TestCase):
         self.assertEqual(detail["work_ms"], 4000)
         self.assertEqual(detail["outside_ms"], 3000)
 
+    def test_session_percentiles_distinguish_missing_and_zero_durations(self):
+        self.session()
+        for i in range(3):
+            trace = f"open-{i}"
+            self.span(trace=trace, span=trace, kind="task", ended=0,
+                      end_ts=None, duration_ms=None)
+        for trace, end, duration, expected in (
+            (None, None, None, (None, None)),
+            ("instant", TS, 0, (0, 0)),
+            ("measured", "2026-11-12T00:00:01.000Z", 1000, (1000, 1000)),
+        ):
+            with self.subTest(trace=trace):
+                if trace is not None:
+                    self.span(trace=trace, span=trace, kind="task",
+                              end_ts=end, duration_ms=duration)
+                detail = query.session_detail(self.store, "same")
+                assert detail is not None
+                self.assertEqual((detail["turn_p50_ms"], detail["turn_p95_ms"]), expected)
+                self.assertEqual(detail["work_ms"], duration or 0)
+
     def test_trace_duration_flags_use_other_traces_first_start_in_same_namespace(self):
         stamp = "2026-11-12T00:00:{:02d}.000Z".format
         for span, start, end in (

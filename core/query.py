@@ -606,7 +606,12 @@ def session_detail(store: TraceStore, session_id: str, *,
     # turns produced an 18-hour "average latency"). The count of excluded turns
     # is reported rather than hidden, and `work_ms` is a floor, not a guess.
     trusted = [t for t in turns if not t.get("interrupted")]
-    durations = sorted(t["duration_ms"] or 0 for t in trusted)
+    durations: list[int] = []
+    for turn in trusted:
+        duration: int | None = turn["duration_ms"]
+        if duration is not None:
+            durations.append(duration)
+    durations.sort()
     total = sum(durations)
     first = min((t["start"] or t["end"] or "") for t in turns)
     last = max((t["end"] or t["start"] or "") for t in turns)
