@@ -658,8 +658,8 @@ function traceFixture(hash, beforeRead) {
   const rows = controls("span", ["first", "second/2"]);
   let tabs, panes;
   function replaceTabs() {
-    tabs = controls("tab", ["input", "output"]);
-    panes = controls("pane", ["input", "output"]);
+    tabs = controls("tab", ["input", "output", "raw"]);
+    panes = controls("pane", ["input", "output", "raw"]);
   }
   replaceTabs();
   const makeSpan = (span_id, output) => ({
@@ -678,6 +678,32 @@ function traceFixture(hash, beforeRead) {
   return { ...ui, rows, get tabs() { return tabs; }, get panes() { return panes; },
     snapshot, makeSpan, replaceTabs };
 }
+
+test("the waterfall only formats span payloads when their tabs are opened", async () => {
+  const ui = traceFixture("#/trace/shared");
+  const output = { result: "<synthetic> & Unicode 结果", lines: [1, 2] };
+  ui.snapshot.spans[0].output = output;
+  ui.snapshot.spans[0].input = "visible input";
+  await ui.router();
+  assert.match(ui.els.app.innerHTML, /visible input/);
+  assert.doesNotMatch(ui.els.app.innerHTML, /synthetic&gt; &amp; Unicode/);
+  let writes = 0;
+  let text;
+  Object.defineProperty(ui.panes[1], "textContent", {
+    get: () => text,
+    set(value) { writes++; text = value; },
+  });
+  ui.tabs[1].click();
+  assert.equal(ui.panes[1].textContent, JSON.stringify(output, null, 2));
+  assert.equal(ui.panes[1].style.display, "block");
+  ui.tabs[0].click();
+  assert.equal(ui.panes[1].style.display, "none");
+  ui.tabs[1].click();
+  assert.equal(ui.panes[1].textContent, JSON.stringify(output, null, 2));
+  assert.equal(writes, 1);
+  ui.tabs[2].click();
+  assert.deepEqual(JSON.parse(ui.panes[2].textContent), ui.snapshot.spans[0]);
+});
 
 test("span clicks read from the current snapshot and a pending refresh keeps the newest span and tab", async () => {
   let release;
@@ -708,7 +734,7 @@ test("span clicks read from the current snapshot and a pending refresh keeps the
   release();
   await flush();
   assert.match(ui.els.app.innerHTML, /wf-row selected" data-span="second\/2"/);
-  assert.match(ui.els.app.innerHTML, /data-pane="output" style="display:block"\s*>updated second output/);
+  assert.match(ui.els.app.innerHTML, /data-pane="output" style="display:block">\s*updated second output/);
   for (const call of ui.calls) {
     const params = new URLSearchParams(call.split("?")[1]);
     assert.equal(params.get("agent"), "codex");
@@ -802,7 +828,8 @@ test("a missing deep-linked span remains selected if it later appears, without f
   ui.stream.onmessage();
   await ui.tick();
   assert.match(ui.els.app.innerHTML, /wf-row selected" data-span="later\/3"/);
-  assert.match(ui.els.app.innerHTML, /late output/);
+  ui.tabs[1].click();
+  assert.equal(ui.panes[1].textContent, "late output");
 });
 
 console.log("PASS — dashboard routing: query strings, escaped session ids, "

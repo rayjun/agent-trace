@@ -427,7 +427,7 @@ async function renderTraceDetail(traceId, view = {}) {
 
   const detail = document.getElementById("span-detail");
   const isDisplayed = () => isCurrent() && document.getElementById("span-detail") === detail;
-  const bindDetailTabs = () => bindTabs(detail, isDisplayed, tab => { view.tab = tab; });
+  const bindDetailTabs = () => bindTabs(detail, isDisplayed, spans.get(view.span), view);
   const waterfall = document.querySelectorAll(".wf-row");
   waterfall.forEach(row => {
     row.addEventListener("click", () => {
@@ -481,6 +481,10 @@ function summarizeAttrs(attrs) {
 
 const SPAN_TABS = ["input", "output", "error", "attributes", "raw"];
 
+function spanTabContent(span, tab) {
+  return pretty(tab === "raw" ? span : span[tab]);
+}
+
 function spanDetail(s, activeTab) {
   return `
     <h2>${kindDot(s.kind)} ${esc(s.name)} ${badge(s.status)}</h2>
@@ -496,8 +500,8 @@ function spanDetail(s, activeTab) {
         `<button data-tab="${tab}" class="${tab === activeTab ? "active" : ""}">${tab}</button>`).join("")}
     </div>
     ${SPAN_TABS.map(tab => `
-      <pre class="body tab-pane" data-pane="${tab}" style="display:${tab === activeTab ? "block" : "none"}"
->${esc(pretty(tab === "raw" ? s : s[tab]))}</pre>`).join("")}`;
+      <pre class="body tab-pane" data-pane="${tab}" style="display:${tab === activeTab ? "block" : "none"}">
+${tab === activeTab ? esc(spanTabContent(s, tab)) : ""}</pre>`).join("")}`;
 }
 
 function pretty(v) {
@@ -505,17 +509,25 @@ function pretty(v) {
   return typeof v === "string" ? v : JSON.stringify(v, null, 2);
 }
 
-function bindTabs(host, isDisplayed, onSelect) {
-  if (!host) return;
+function bindTabs(host, isDisplayed, span, view) {
+  if (!host || !span) return;
   const buttons = host.querySelectorAll(".tabs button");
   const panes = host.querySelectorAll(".tab-pane");
+  const rendered = new Set([view.tab]);
   buttons.forEach(btn => {
     btn.addEventListener("click", () => {
       if (!isDisplayed() || !host.contains(btn)) return;
       const tab = btn.dataset.tab;
-      onSelect(tab);
+      view.tab = tab;
       buttons.forEach(b => b.classList.toggle("active", b === btn));
-      panes.forEach(p => { p.style.display = p.dataset.pane === tab ? "block" : "none"; });
+      panes.forEach(p => {
+        const active = p.dataset.pane === tab;
+        if (active && !rendered.has(tab)) {
+          p.textContent = spanTabContent(span, tab);
+          rendered.add(tab);
+        }
+        p.style.display = active ? "block" : "none";
+      });
     });
   });
 }
