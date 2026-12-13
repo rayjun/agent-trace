@@ -253,6 +253,21 @@ check("context_growth: B's 10x growth flagged",
 check("context_growth: A too short to judge -> low confidence pass",
       cg.evaluate(example, view_a).passed)
 
+for label, counts, expected in (
+    ("zero as final measurement", [100, 1000, 1000, 0, None],
+     (True, 1.0, "input tokens 100 → 0 (x0.0) over 4 calls, 0 tool calls")),
+    ("zero as intermediate measurement", [100, 0, None, 1000],
+     (False, 0.5, "input tokens 100 → 1000 (x10.0) over 3 calls, 0 tool calls")),
+    ("zero as baseline", [None, 0, 100, 100, 1000],
+     (False, 0.0, "first measured call has zero input tokens — growth ratio undefined")),
+):
+    growth = cg.evaluate(example, TraceView({"spans": [
+        {"kind": "llm", "tokens": {"input": count}} for count in counts
+    ]}))
+    check(f"context_growth: {label}",
+          (growth.passed, growth.confidence, growth.evidence) ==
+          (expected[0], expected[1], [expected[2]]), str(growth.to_dict()))
+
 fa = get_evaluator("traj:first_action_latency")
 check("first_action_latency: A acts in 1 min",
       fa.evaluate(example, view_a).passed)

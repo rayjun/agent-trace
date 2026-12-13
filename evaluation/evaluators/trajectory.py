@@ -149,26 +149,30 @@ class ContextGrowth:
 
     evaluator_id = "traj:context_growth"
     kind = _KIND
-    version = "1"
+    version = "2"
     description = "input-token growth across llm calls vs. work done"
 
     def __init__(self, config: dict | None = None) -> None:
         self.ratio = float((config or {}).get("ratio", 8.0))
 
     def evaluate(self, example: Example, trace: TraceView) -> Score:
-        calls = [s for s in trace.llm_spans
-                 if (s.get("tokens") or {}).get("input")]
-        if len(calls) < 3:
+        counts = []
+        for span in trace.llm_spans:
+            count = (span.get("tokens") or {}).get("input")
+            if count is not None:
+                counts.append(count)
+        if len(counts) < 3:
             return Score(self.evaluator_id, self.kind, 1.0, True,
-                         ["fewer than 3 llm calls — growth not meaningful"],
+                         ["fewer than 3 llm calls with input token counts — growth not meaningful"],
                          confidence=0.4)
-        first, last = calls[0]["tokens"]["input"], calls[-1]["tokens"]["input"]
-        if not first:
-            return Score(self.evaluator_id, self.kind, 0.5, True,
-                         ["first call has no token count"], confidence=0.2)
+        first, last = counts[0], counts[-1]
+        if first == 0:
+            return Score(self.evaluator_id, self.kind, 0.0, False,
+                         ["first measured call has zero input tokens — growth ratio undefined"],
+                         confidence=0.0)
         ratio = last / first
         evidence = [f"input tokens {first} → {last} (x{ratio:.1f}) "
-                    f"over {len(calls)} calls, {len(trace.tool_spans)} tool calls"]
+                    f"over {len(counts)} calls, {len(trace.tool_spans)} tool calls"]
         if ratio > self.ratio:
             return Score(self.evaluator_id, self.kind, 0.5, False, evidence,
                          confidence=0.5)
