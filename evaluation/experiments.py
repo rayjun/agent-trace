@@ -159,13 +159,12 @@ def _score_run(store: TraceStore, run: dict[str, Any],
     # model is only a fallback for adapters that captured none. Billing a
     # playback run at the DECLARED model's price would make cost comparison
     # across experiments meaningless.
-    models = [s.get("model") for s in trace["spans"] if s.get("model")]
     # Cost PER MODEL and summed. A trace that used two models must not be
     # billed entirely at the first one's price: that produces a confident,
     # wrong dollar figure, which is the one thing a cost column must never do.
     # If any model that spent tokens has no configured price, the run's cost is
     # UNKNOWN (None) — a partial sum presented as a total is worse than blank.
-    cost = _trace_cost(trace, models, agent_model)
+    cost = _trace_cost(trace, agent_model)
     # `all()` over an EMPTY selection is True, so filtering out signal-less
     # scores made a run with nothing measured report as a clean pass —
     # pass_rate 1.0 with every evaluator at confidence 0. That is the same
@@ -191,45 +190,41 @@ def _score_run(store: TraceStore, run: dict[str, Any],
         store._conn().commit()
 
 
-def _trace_cost(trace: dict[str, Any], models: list[str],
-                declared: str | None) -> float | None:
+def _trace_cost(trace: dict[str, Any], declared: str | None) -> float | None:
     """Blended cost across the models the trace actually used.
 
     Three cases, all explicit:
       * spans named one or more models -> bill each model's own tokens at its
-        own price and sum; if ANY of them is unpriced, return None (unknown).
+        own price and sum; missing usage for any named model, unattributed
+        usage, or a missing price makes the total unknown.
       * no span named a model but the experiment declared one -> bill the
         trace total at that price (the adapter captured no model).
       * nothing known -> None.
     """
-    token_bearing = [s for s in trace["spans"]
-                     if any((s.get("tokens") or {}).get(k)
-                            for k in ("input", "output", "cache_read"))]
-    unnamed = [s for s in token_bearing if not s.get("model")]
-    if unnamed:
-        # Tokens were spent by a span whose model we do not know: pricing the
-        # rest and calling it a total under-reports the bill, which is exactly
-        # the failure mode this function exists to prevent.
-        return None
-    named = sorted({m for m in models if m})
+    by_model: dict[str | None, dict[str, int]] = {}
+    for span in trace["spans"]:
+        model = span["model"] or None
+        totals = by_model.setdefault(model, {})
+        for key in ("input", "output", "cache_read"):
+            count = span["tokens"][key]
+            if count is not None:
+                totals[key] = totals.get(key, 0) + count
+
+    named = sorted(model for model in by_model if model is not None)
     if named:
+        if by_model.get(None):
+            return None
         total = 0.0
         for model in named:
-            spans = [s for s in trace["spans"] if s.get("model") == model]
-            tokens = [s.get("tokens") or {} for s in spans]
-            per = cost_usd(
-                model,
-                sum(t.get("input") or 0 for t in tokens),
-                sum(t.get("output") or 0 for t in tokens),
-                sum(t.get("cache_read") or 0 for t in tokens))
+            totals = by_model[model]
+            per = cost_usd(model, totals.get("input"), totals.get("output"), totals.get("cache_read"))
             if per is None:
-                return None        # one unknown model makes the total unknown
+                return None
             total += per
         return round(total, 6)
     if declared:
-        return cost_usd(declared, trace["tokens"]["input"],
-                        trace["tokens"]["output"],
-                        trace["tokens"]["cache_read"])
+        totals = by_model.get(None, {})
+        return cost_usd(declared, totals.get("input"), totals.get("output"), totals.get("cache_read"))
     return None
 
 

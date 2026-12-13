@@ -275,6 +275,42 @@ check("mixed-model cost is blended per model, not billed at the first model's "
       str(run["cost_usd"]))
 mixed_store.close()
 
+for label, calls, declared_model, expected_cost in (
+    ("named model without usage", [("gpt-4o", None)], "gpt-5", None),
+    ("named model with measured zero", [("gpt-4o", 0)], None, 0.0),
+    ("mixed models with one missing usage", [("gpt-4o", 1000), ("gpt-5", None)], None, None),
+    ("mixed models with one measured zero", [("gpt-4o", 1000), ("gpt-5", 0)], None, 0.0025),
+    ("unnamed model with recorded usage", [(None, 1000)], "gpt-4o", 0.0025),
+    ("unnamed model without usage", [(None, None)], "gpt-4o", None),
+    ("mixed attribution despite declared model", [("gpt-4o", 1000), (None, 500)], "gpt-5", None),
+    ("mixed attribution with unnamed measured zero", [("gpt-4o", 1000), (None, 0)], None, None),
+):
+    records = []
+    for i, (model, input_count) in enumerate(calls):
+        request_id = f"cost-{i}"
+        metadata = {"model": model} if model else {}
+        response = {"usage": {"input_tokens": input_count}} if input_count is not None else {}
+        records.extend([
+            v1("llm_request", 2 * i, request_id=request_id, **metadata),
+            v1("llm_response", 2 * i + 1, request_id=request_id, response=response, **metadata),
+        ])
+    cost_store = store_with(records)
+    trace_id = list_traces(cost_store)["traces"][0]["trace_id"]
+    detail = get_trace(cost_store, trace_id)
+    assert detail is not None
+    observed = [(s["model"], s["tokens"]["input"]) for s in detail["spans"] if s["kind"] == "llm"]
+    check(f"cost fixture preserves usage: {label}", observed == calls, repr(observed))
+    dataset = ds.create_dataset(cost_store, label)
+    ds.from_trace(cost_store, dataset["dataset_id"], trace_id)
+    experiment = ex.create_experiment(cost_store, label, dataset["dataset_id"], [],
+                                      {"model": declared_model})
+    ex.run_experiment(cost_store, experiment["experiment_id"])
+    scored = ex.get_experiment(cost_store, experiment["experiment_id"])
+    assert scored is not None
+    stored_cost = scored["runs"][0]["cost_usd"]
+    check(f"experiment cost: {label}", stored_cost == expected_cost, repr(stored_cost))
+    cost_store.close()
+
 # an unpriced model in the mix makes the total UNKNOWN, not partial
 unknown_store = store_with([
     v1("llm_request", 0, request_id="a", model="gpt-4o"),
