@@ -459,8 +459,30 @@ check("judge abstentions do not skew experiment pass rates",
       and judge_summary["no_signal"] == 2
       and judge_summary["per_evaluator"][judge_id]["no_signal"] == 2)
 
+malformed_exp = ex.create_experiment(store, "malformed judge", d["dataset_id"], [judge_id])
+with patch.object(ex, "get_evaluator", return_value=stubbed_judge), patch.object(
+    stubbed_judge, "_call", side_effect=[
+        {"completed": "false", "confidence": 0.9},
+        {"completed": True, "confidence": "NaN"},
+    ],
+):
+    malformed_summary = ex.run_experiment(store, malformed_exp["experiment_id"])
+check("malformed judge verdicts do not enter experiment pass rates",
+      malformed_summary["scored"] == 0 and malformed_summary["pass_rate"] is None
+      and malformed_summary["per_evaluator"][judge_id]["no_signal"] == 2)
+
+for verdict in ({"completed": None}, {"completed": True, "confidence": []},
+                {"completed": True, "confidence": True},
+                {"completed": True, "confidence": float("inf")}):
+    with patch.object(stubbed_judge, "_call", return_value=verdict):
+        score = stubbed_judge.evaluate(example, view_a)
+    check(f"judge rejects invalid verdict {verdict}",
+          score.error is not None and not score.passed and score.confidence == 0.0)
+
 for verdict, expected_confidence in (({}, 0.5), ({"confidence": None}, 0.5),
-                                     ({"confidence": 0.8}, 0.8)):
+                                     ({"confidence": 0.8}, 0.8),
+                                     ({"confidence": "0.8"}, 0.8),
+                                     ({"confidence": 1.2}, 1.0)):
     with patch.object(stubbed_judge, "_call", return_value={"completed": True, **verdict}):
         score = stubbed_judge.evaluate(example, view_a)
     check(f"judge preserves confidence behavior for {verdict}",

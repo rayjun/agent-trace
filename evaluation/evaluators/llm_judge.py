@@ -12,6 +12,7 @@ recursive loop of judge traces — noted in docs/decisions.md).
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import urllib.error
@@ -65,7 +66,7 @@ Judge whether the task was completed. Answer with ONLY a JSON object:
 class TaskCompletionJudge:
     evaluator_id = "judge:task_completion"
     kind = _KIND
-    version = "2"
+    version = "3"
     description = "an LLM judges task completion from the trace summary"
 
     def __init__(self, config: dict | None = None) -> None:
@@ -114,17 +115,23 @@ class TaskCompletionJudge:
             return Score(self.evaluator_id, self.kind, 0.0, False,
                          [msg], confidence=0.0, error=msg)
 
-        if verdict is None:
-            msg = "judge returned unparseable output"
-            return Score(self.evaluator_id, self.kind, 0.0, False,
-                         [msg], confidence=0.0, error=msg)
-        completed = bool(verdict.get("completed"))
-        raw_confidence = verdict.get("confidence")
-        confidence = 0.5 if raw_confidence is None else float(raw_confidence)
-        return Score(self.evaluator_id, self.kind,
-                     1.0 if completed else 0.0, completed,
-                     [str(verdict.get("reasoning", ""))[:500]],
-                     confidence=max(0.0, min(1.0, confidence)))
+        if verdict is not None:
+            completed = verdict.get("completed")
+            raw_confidence = verdict.get("confidence")
+            if isinstance(completed, bool) and not isinstance(raw_confidence, bool):
+                try:
+                    confidence = 0.5 if raw_confidence is None else float(raw_confidence)
+                except (TypeError, ValueError, OverflowError):
+                    pass
+                else:
+                    if math.isfinite(confidence):
+                        return Score(self.evaluator_id, self.kind,
+                                     1.0 if completed else 0.0, completed,
+                                     [str(verdict.get("reasoning", ""))[:500]],
+                                     confidence=max(0.0, min(1.0, confidence)))
+        msg = "judge returned unparseable output"
+        return Score(self.evaluator_id, self.kind, 0.0, False,
+                     [msg], confidence=0.0, error=msg)
 
     def _call(self, prompt: str) -> dict[str, Any] | None:
         body = json.dumps({
