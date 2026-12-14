@@ -111,7 +111,7 @@ def _session_agent(store: TraceStore, session_id: str, agent: str | None) -> str
     return adapters[0] if adapters else None
 
 
-_TRACE_FIRST_TS = "MIN(COALESCE(s.start_ts, s.end_ts))"
+_SPAN_START_TS = "COALESCE(s.start_ts, s.end_ts)"
 _TRACE_UNCLOSED = "SUM(s.ended = 0 AND s.synthetic = 0)"
 _TRACE_ERRORS = "SUM(s.status IN ('error','interrupted','cancelled') AND s.synthetic = 0)"
 _TRACE_GROUP_BY = " GROUP BY s.adapter_id, s.session_id, s.trace_id"
@@ -124,7 +124,7 @@ _TRACE_STATUS_FILTERS = {
 
 _TRACE_SELECT = f"""
 SELECT s.trace_id AS trace_id,
-       {_TRACE_FIRST_TS} AS first_ts,
+       MIN({_SPAN_START_TS}) AS first_ts,
        MAX(COALESCE(s.end_ts, s.start_ts)) AS last_ts,
        COUNT(*) AS span_count,
        -- Synthetic task rows only MIRROR their children, so letting them vote
@@ -179,7 +179,7 @@ def list_traces(store: TraceStore, *, agent: str | None = None,
                 session: str | None = None,
                 status: str | None = None, since: str | None = None,
                 limit: int = 50, offset: int = 0) -> dict[str, Any]:
-    """Trace list. `since` filters WHOLE traces by their start time.
+    """Trace list. `since` filters WHOLE traces by their earliest known instant.
 
     The filter is applied to the aggregate, not spliced into the span WHERE
     clause: filtering rows first would clamp `start` upward and drop the
@@ -198,7 +198,7 @@ def list_traces(store: TraceStore, *, agent: str | None = None,
     if status is not None and status in _TRACE_STATUS_FILTERS:
         having.append(_TRACE_STATUS_FILTERS[status])
     if since is not None:
-        having.append(f"trace_instant_us({_TRACE_FIRST_TS}) >= ?")
+        having.append(f"MIN(trace_instant_us({_SPAN_START_TS})) >= ?")
         params.append(_since_instant(store, since))
 
     filters = (" WHERE " + " AND ".join(where) if where else "") + _TRACE_GROUP_BY

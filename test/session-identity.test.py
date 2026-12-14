@@ -301,6 +301,25 @@ class SessionIdentity(unittest.TestCase):
                     self.assertEqual(http["total"], len(timestamps))
         self.assertEqual(query.list_sessions(self.store, since="2026-11-12T00:00:00.000001Z")["total"], 0)
 
+    def test_trace_since_uses_earliest_instant_across_span_offsets(self):
+        earliest = "2026-11-12T01:00:00+01:00"
+        later = "2026-11-11T19:00:01-05:00"
+        self.span(trace="mixed", span="earliest", start_ts=None, end_ts=earliest)
+        self.span(trace="mixed", span="later", start_ts=later, end_ts=later)
+        self.span(trace="later", start_ts=later, end_ts=later)
+        self.span(trace="unknown", start_ts=None, end_ts=None)
+
+        for since, expected in ((TS, {"mixed": 2, "later": 1}),
+                                ("2026-11-12T00:00:00.000001Z", {"later": 1})):
+            with self.subTest(since=since):
+                result = query.list_traces(self.store, since=since)
+                self.assertEqual(result["total"], len(expected))
+                self.assertEqual({row["trace_id"]: row["span_count"] for row in result["traces"]},
+                                 expected)
+                status, http = self.get("/api/traces?" + urlencode({"since": since}))
+                self.assertEqual(status, 200)
+                self.assertEqual(http, result)
+
     def test_invalid_since_is_400(self):
         for since in ("2026-02-30", "2026-13-01", "2026-11-12T25:00:00Z", "yesterday", "",
                       "2026-11-12T00:00:00", "2026-11-12T00:00:00+08:99", "2026-11-12' OR 1=1 --"):
