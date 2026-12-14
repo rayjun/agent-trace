@@ -229,7 +229,13 @@ for e in foreign_events:
     store.ingest(e)
 foreign_trace = get_trace(store, foreign_events[0]["trace_id"], agent="my-otel-app")
 assert foreign_trace is not None
-reexported_events = [e for e in import_payload(export_trace(foreign_trace))
+foreign_export = export_trace(foreign_trace)
+foreign_spans = foreign_export["resourceSpans"][0]["scopeSpans"][0]["spans"]
+check("an event on a known span exports directly on that span without a container",
+      [(attrs_of(s).get("agent_trace.span_id"), [e["name"] for e in s.get("events", [])])
+       for s in foreign_spans] == [({"stringValue": foreign_events[-1]["span_id"]},
+                                     ["checkpoint"])])
+reexported_events = [e for e in import_payload(foreign_export)
                      if e["type"] == "event"]
 check("foreign event attributes and identity survive storage and OTLP re-export",
       [(e["event"], e["event_id"], e["span_id"]) for e in reexported_events]
@@ -292,6 +298,8 @@ collision["spans"] = [
 collision.update(start=TS % 0, end=TS % 1, events=[
     {"name": "checkpoint", "span_id": "collision#events", "ts": TS % 1,
      "event_id": "checkpoint-id"},
+    {"name": "detached", "span_id": "not-in-export", "ts": TS % 1,
+     "event_id": "detached-id"},
 ])
 collision_payload = export_trace(collision)
 collision_spans = collision_payload["resourceSpans"][0]["scopeSpans"][0]["spans"]
@@ -300,6 +308,9 @@ check("exported event carrier has its own span ID",
 check("only the generated span is marked as the event container",
       [attrs_of(s).get("agent_trace.container") for s in collision_spans]
       == [None, None, {"boolValue": True}])
+check("only an event without an exported owner needs the container",
+      [[e["name"] for e in s.get("events", [])] for s in collision_spans]
+      == [["checkpoint"], [], ["detached"]])
 collision_back = import_payload(collision_payload)
 check("spans with container-like names or attributes survive the round trip",
       [(e["span_id"], e["type"], e["span"]["name"], e["span"].get("attributes"))
@@ -307,9 +318,9 @@ check("spans with container-like names or attributes survive the round trip",
            (s["span_id"], kind, s["name"], s.get("attributes"))
            for s in collision["spans"] for kind in ("span_start", "span_end")
        ] and all(not validate_event(e) for e in collision_back))
-check("event on the carrier returns once with its original owner",
+check("events on real spans and the container return once with their original owners",
       [(e["event_id"], e["span_id"]) for e in collision_back if e["type"] == "event"]
-      == [("checkpoint-id", "collision#events")])
+      == [("checkpoint-id", "collision#events"), ("detached-id", "not-in-export")])
 
 
 batch = [export_fixture("t1", "hermes", "s1"),

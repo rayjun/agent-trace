@@ -326,16 +326,19 @@ def export_trace(trace: dict[str, Any],
         {**s, "trace_id": s.get("trace_id") or trace_id}
         for s in (trace.get("spans") or [])]
 
-    events = list(trace.get("events") or [])
-    event_carrier: dict[str, Any] | None = None
+    events_by_span: dict[str | None, list[dict[str, Any]]] = {}
+    events = trace.get("events") or []
     container_span: dict[str, Any] | None = None
     if events:
-        event_carrier = next((s for s in spans if s.get("kind") == "task"), None)
-        if event_carrier is None:
-            # Events for a trace with no span to hang them on: OTLP has no
-            # event-only concept, so an explicitly-marked CONTAINER span
-            # carries them. Import drops the container and keeps the events.
-            used_ids = {s["span_id"] for s in spans}
+        used_ids = {s["span_id"] for s in spans}
+        task_id = next((s["span_id"] for s in spans if s.get("kind") == "task"), None)
+        for event in events:
+            owner = event.get("span_id")
+            events_by_span.setdefault(owner if owner in used_ids else task_id, []).append(event)
+
+        if None in events_by_span:
+            # OTLP has no standalone events. Import drops the carrier and
+            # keeps its events when neither their owner nor a task span exists.
             base_id = f"{trace_id}#events"
             container_id = base_id
             suffix = 1
@@ -354,7 +357,7 @@ def export_trace(trace: dict[str, Any],
                 "tokens": {}, "model": None, "synthetic": True,
             }
             spans.append(container_span)
-            event_carrier = container_span
+            events_by_span[container_id] = events_by_span.pop(None)
 
     envelope = {
         "agent_version": next(
@@ -366,7 +369,7 @@ def export_trace(trace: dict[str, Any],
     }
     otlp_spans = []
     for span in spans:
-        span_events = events if span is event_carrier else []
+        span_events = events_by_span.get(span["span_id"], [])
         otlp_spans.append(_otlp_span(
             span, adapter_id, session_id, span_events, container=span is container_span,
             envelope=envelope, halves=halves_by_span.get(span["span_id"])))
