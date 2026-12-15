@@ -61,7 +61,7 @@ class InvalidSinceError(ValueError):
 
 _ISO_SINCE = re.compile(
     r"\d{4}-\d{2}-\d{2}(?:[Tt ]\d{2}:\d{2}:\d{2}"
-    r"(?:\.\d{1,6})?(?:[Zz]|[+-]\d{2}:\d{2}))?", re.ASCII)
+    r"(?:\.(\d{1,6}))?(?:[Zz]|[+-]\d{2}:\d{2}))?", re.ASCII)
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
@@ -71,13 +71,16 @@ def _instant_us(value: str | None) -> int | None:
     No machine-local timezone inference, float rounding, or lexical timestamp
     comparison. Invalid stored timestamps do not match a since filter.
     """
-    if not isinstance(value, str) or not _ISO_SINCE.fullmatch(value):
+    if not isinstance(value, str) or (match := _ISO_SINCE.fullmatch(value)) is None:
         return None
     try:
         # fromisoformat accepts out-of-range offset minutes; reject them first.
         if value[-6:-5] in ("+", "-"):
             if int(value[-5:-3]) > 23 or int(value[-2:]) > 59:
                 return None
+        fraction = match[1]
+        if fraction and len(fraction) not in (3, 6):
+            value = value[:match.start(1)] + fraction.ljust(6, "0") + value[match.end(1):]
         dt = datetime.fromisoformat(value.upper().replace("Z", "+00:00"))
         dt = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
         delta = dt.astimezone(timezone.utc) - _EPOCH
@@ -271,8 +274,20 @@ def get_trace(store: TraceStore, trace_id: str, *,
             "SELECT payload FROM events WHERE trace_id = ? AND adapter_id = ?"
             " AND session_id IS ? AND type = 'event' ORDER BY ts, rowid", params))
     ]
-    first_ts = min(s["start"] or s["end"] or "" for s in spans)
-    last_ts = max(s["end"] or s["start"] or "" for s in spans)
+    first_ts = last_ts = ""
+    first_us: int | None = None
+    last_us: int | None = None
+    for span in spans:
+        start, end = span["start"], span["end"]
+        start_us, end_us = _instant_us(start), _instant_us(end)
+        if start_us is None:
+            start, start_us = end, end_us
+        if end_us is None:
+            end, end_us = start, start_us
+        if start_us is not None and (first_us is None or start_us < first_us):
+            first_ts, first_us = start, start_us
+        if end_us is not None and (last_us is None or end_us > last_us):
+            last_ts, last_us = end, end_us
     errors = sum(1 for s in spans
                  if s["status"] in ("error", "interrupted", "cancelled")
                  and not s["synthetic"])
@@ -316,7 +331,8 @@ def get_trace(store: TraceStore, trace_id: str, *,
         "status": _trace_status(errors, unclosed),
         "start": first_ts,
         "end": last_ts,
-        "duration_ms": _duration_ms(first_ts, last_ts),
+        "duration_ms": (max(0, last_us - first_us) // 1000
+                        if first_us is not None and last_us is not None else None),
         "tokens": {
             "input": (sum(s["tokens"]["input"] or 0 for s in spans)
                       if has_usage else None),

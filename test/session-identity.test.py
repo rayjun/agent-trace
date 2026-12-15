@@ -320,6 +320,25 @@ class SessionIdentity(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertEqual(http, result)
 
+    def test_trace_detail_bounds_use_instants_and_ignore_missing_times(self):
+        first = "2026-11-12T01:00:00.00101+01:00"
+        last = "2026-11-11T19:00:02.00201-05:00"
+        self.span(span="first", start_ts=first, end_ts=None)
+        self.span(span="last", start_ts=None, end_ts=last)
+        self.span(span="middle", start_ts="2026-11-12T00:00:01.000Z",
+                  end_ts="2026-11-12T00:00:02.002009Z")
+        self.span(span="untimed", start_ts=None, end_ts=None)
+        self.span(trace="unknown", start_ts=None, end_ts=None)
+
+        status, trace = self.get("/api/traces/t")
+        self.assertEqual(status, 200)
+        self.assertEqual((trace["start"], trace["end"], trace["duration_ms"]), (first, last, 2001))
+        self.assertEqual({span["span_id"] for span in trace["spans"]},
+                         {"first", "last", "middle", "untimed"})
+        status, unknown = self.get("/api/traces/unknown")
+        self.assertEqual(status, 200)
+        self.assertEqual((unknown["start"], unknown["end"], unknown["duration_ms"]), ("", "", None))
+
     def test_invalid_since_is_400(self):
         for since in ("2026-02-30", "2026-13-01", "2026-11-12T25:00:00Z", "yesterday", "",
                       "2026-11-12T00:00:00", "2026-11-12T00:00:00+08:99", "2026-11-12' OR 1=1 --"):
