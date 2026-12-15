@@ -141,7 +141,7 @@ class Budget:
 
     evaluator_id = "det:budget"
     kind = _KIND
-    version = "1"
+    version = "2"
     description = "trace stayed within declared budgets"
 
     def evaluate(self, example: Example, trace: TraceView) -> Score:
@@ -176,7 +176,11 @@ class Budget:
                          confidence=0.0)
         evidence = [f"{name}: {actual} (limit {limit})"
                     for name, actual, limit in checks]
+        evidence.extend(skipped)
         ok = all(actual <= limit for _, actual, limit in checks)
+        if ok and skipped:
+            return Score(self.evaluator_id, self.kind, 0.0, False,
+                         evidence, confidence=0.0)
         return Score(self.evaluator_id, self.kind, 1.0 if ok else 0.0, ok,
                      evidence)
 

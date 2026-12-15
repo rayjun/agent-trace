@@ -156,6 +156,29 @@ check("budget: within and exceeded",
       bud.evaluate(Example("e", "d", {}, {"max_tool_calls": 5}), view_a).passed
       and not bud.evaluate(Example("e", "d", {}, {"max_tool_calls": 2}), view_b).passed)
 
+budget_limits = {"max_tool_calls": 1, "max_tokens": 0, "max_duration_ms": 0}
+for missing, measures, reason in (
+    ("tokens", {"tokens": {"input": None, "output": None}, "duration_ms": 0},
+     "tokens: not captured by this adapter"),
+    ("duration", {"tokens": {"input": 0, "output": 0}, "duration_ms": None},
+     "duration ms: no span bounds in this trace"),
+):
+    partial = TraceView({**view_a.trace, **measures})
+    score = bud.evaluate(Example("e", "d", {}, budget_limits), partial)
+    check(f"budget: missing {missing} prevents a pass",
+          not score.passed and score.score == 0.0 and score.confidence == 0.0
+          and reason in score.evidence and "tool calls: 1 (limit 1)" in score.evidence)
+    breach = bud.evaluate(Example("e", "d", {}, {**budget_limits, "max_tool_calls": 0}),
+                          partial)
+    check(f"budget: missing {missing} does not hide a measured breach",
+          not breach.passed and breach.score == 0.0 and breach.confidence == 1.0
+          and reason in breach.evidence and "tool calls: 1 (limit 0)" in breach.evidence)
+
+measured = TraceView({**view_a.trace, "tokens": {"input": 0, "output": 0}, "duration_ms": 0})
+score = bud.evaluate(Example("e", "d", {}, budget_limits), measured)
+check("budget: measured zeros satisfy complete limits",
+      score.passed and score.score == 1.0 and score.confidence == 1.0)
+
 # --- trajectory evaluators ---------------------------------------------------
 rl = get_evaluator("traj:retry_loops")
 sb_rl = rl.evaluate(example, view_b)
