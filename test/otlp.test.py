@@ -260,6 +260,18 @@ def export_fixture(trace_id: str, adapter_id: str, session_id: str | None) -> di
                        "start": TS % 0, "end": TS % 1, "status": "ok"}]}
 
 
+for status in ("cancelled", "interrupted", "error"):
+    trace_without_error = export_fixture(f"no-error-{status}", "hermes", "s1")
+    trace_without_error["spans"][0]["status"] = status
+    payload_without_error = export_trace(trace_without_error)
+    wire_span = payload_without_error["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+    check(f"{status} still signals failure to OTLP consumers", wire_span["status"] == {"code": 2})
+    ends = [e for e in import_payload(payload_without_error) if e["type"] == "span_end"]
+    check(f"{status} round trip preserves absent error details",
+          [(e["span"]["status"], e["span"].get("error")) for e in ends] == [(status, None)]
+          and all(not validate_event(e) for e in ends))
+
+
 class MissingObservedAt:
     def __init__(self) -> None:
         self.lookups = 0

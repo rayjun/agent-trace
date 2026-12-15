@@ -455,21 +455,22 @@ def _canonical_span(attrs: dict[str, Any], span: dict[str, Any]) -> dict[str, An
         op = attrs.get("gen_ai.operation.name") or ""
         kind = {"chat": "llm", "execute_tool": "tool",
                 "invoke_agent": "agent"}.get(op, "chain")
-    code = (span.get("status") or {}).get("code", _STATUS_UNSET)
-    terminal = code == _STATUS_ERROR
+    otlp_status = span.get("status") or {}
+    terminal = otlp_status.get("code", _STATUS_UNSET) == _STATUS_ERROR
     # Our own exact status wins over OTLP's single error code, so
     # cancelled/interrupted survive the round trip; foreign payloads (which
     # have no agent_trace.status) fall back to the OTLP semantics.
     declared = attrs.get(f"{ATTR_PREFIX}status")
-    status = (declared if declared in (*TERMINAL_STATUSES, "running") else
+    has_declared_status = declared in (*TERMINAL_STATUSES, "running")
+    status = (declared if has_declared_status else
               "error" if terminal else
               "ok" if span.get("endTimeUnixNano") else "running")
     if attrs.get(f"{ATTR_PREFIX}ended") is False:
         status = "running"
     error = attrs.get(f"{ATTR_PREFIX}error")
-    if terminal and not error:
-        error = {"type": "otlp_status",
-                 "message": (span.get("status") or {}).get("message") or "error"}
+    message = otlp_status.get("message")
+    if terminal and error is None and (message or not has_declared_status):
+        error = {"type": "otlp_status", "message": message or "error"}
     attributes: dict[str, Any] = {}
     duration = attrs.get(f"{ATTR_PREFIX}attr.duration_ms")
     if duration is not None:
