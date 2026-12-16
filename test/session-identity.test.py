@@ -222,6 +222,30 @@ class SessionIdentity(unittest.TestCase):
         self.assertEqual(detail["work_ms"], 4000)
         self.assertEqual(detail["outside_ms"], 3000)
 
+    def test_session_timeline_compares_instants_across_offsets(self):
+        first = "2026-11-11T23:59:59.9Z"
+        last = "2026-11-11T19:00:06-05:00"
+        for trace, start, end, duration in (
+            ("resumed", "2026-11-12T08:00:00.1+08:00", "2026-11-12T00:00:04Z", 3900),
+            ("inside", "2026-11-12T00:00:02Z", None, None),
+            ("adjacent", "2026-11-12T01:00:04+01:00", "2026-11-12T01:00:05.12+01:00", 1120),
+            ("open-last", last, None, None),
+            ("end-only", None, first, None),
+            ("unknown", None, None, None),
+        ):
+            self.span(trace=trace, span=trace, kind="task", ended=int(end is not None),
+                      start_ts=start, end_ts=end, duration_ms=duration)
+        status, detail = self.get("/api/sessions/same")
+        self.assertEqual(status, 200)
+        self.assertEqual((detail["start"], detail["end"], detail["wall_ms"]), (first, last, 6100))
+        self.assertEqual([row["trace_id"] for row in detail["turns"]],
+                         ["end-only", "resumed", "inside", "adjacent", "open-last", "unknown"])
+        flags = {row["trace_id"]: row["interrupted"] for row in detail["turns"]
+                 if "interrupted" in row}
+        self.assertEqual(flags, {"resumed": True, "adjacent": False})
+        self.assertEqual((detail["work_ms"], detail["outside_ms"], detail["turn_p95_ms"]),
+                         (1120, 4980, 1120))
+
     def test_session_percentiles_distinguish_missing_and_zero_durations(self):
         self.session()
         for i in range(3):

@@ -567,8 +567,25 @@ def session_detail(store: TraceStore, session_id: str, *,
     if not rows:
         return None
 
+    timeline = [(row, _instant_us(row["start_ts"]), _instant_us(row["end_ts"]))
+                for row in rows]
+    timeline.sort(key=lambda item: item[1] if item[1] is not None else (
+        item[2] if item[2] is not None else float("inf")))
+    first = last = ""
+    first_us: int | None = None
+    last_us: int | None = None
     turns: list[dict[str, Any]] = []
-    for row in rows:
+    for row, begin, finish in timeline:
+        start, end = row["start_ts"], row["end_ts"]
+        lower, upper = begin, finish
+        if lower is None:
+            start, lower = end, upper
+        if upper is None:
+            end, upper = start, lower
+        if lower is not None and (first_us is None or lower < first_us):
+            first, first_us = start, lower
+        if upper is not None and (last_us is None or upper > last_us):
+            last, last_us = end, upper
         trace_id = row["trace_id"]
         children = store.query(
             "SELECT kind, name, status, duration_ms, model,"
@@ -609,10 +626,9 @@ def session_detail(store: TraceStore, session_id: str, *,
     # was restarted — so its wall clock is a gap, not work. No magic number, and
     # it cannot be fooled by a slow model: nothing else starts inside a genuine
     # 20-minute call.
-    starts = sorted(t["start"] for t in turns if t["start"])
-    for turn in turns:
-        begin, finish = turn["start"], turn["end"]
-        if begin and finish:
+    starts = sorted(begin for _, begin, _ in timeline if begin is not None)
+    for turn, (_, begin, finish) in zip(turns, timeline):
+        if begin is not None and finish is not None:
             next_start = bisect_right(starts, begin)
             turn["interrupted"] = next_start < len(starts) and starts[next_start] < finish
 
@@ -629,9 +645,8 @@ def session_detail(store: TraceStore, session_id: str, *,
             durations.append(duration)
     durations.sort()
     total = sum(durations)
-    first = min((t["start"] or t["end"] or "") for t in turns)
-    last = max((t["end"] or t["start"] or "") for t in turns)
-    wall = _duration_ms(first, last) or 0
+    wall = (max(0, last_us - first_us) // 1000
+            if first_us is not None and last_us is not None else 0)
 
     def _pct(q: float) -> int | None:
         if not durations:
