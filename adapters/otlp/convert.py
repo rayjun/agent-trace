@@ -277,6 +277,7 @@ def _otlp_span(span: dict[str, Any], adapter_id: str, session_id: str | None,
                 (f"{ATTR_PREFIX}event_id", e.get("event_id")),
                 (f"{ATTR_PREFIX}attributes", e.get("attributes")),
                 (f"{ATTR_PREFIX}span_id", e.get("span_id")),
+                (f"{ATTR_PREFIX}spanless", True if e.get("span_id") is None else None),
                 (f"{ATTR_PREFIX}ts", e.get("ts")),
                 (f"{ATTR_PREFIX}observed_at", e.get("observed_at")),
                 # A discrete event carries its OWN privacy state; taking the
@@ -631,7 +632,9 @@ def import_payload(payload: dict[str, Any],
             # The event's OWNING span was written on export; without reading it
             # back every imported event collapses onto the trace root and the
             # event->span relationship (which the UI groups by) is lost.
-            owner = event_attrs.get(f"{ATTR_PREFIX}span_id")
+            owner = event_attrs.get(f"{ATTR_PREFIX}span_id", common["span_id"])
+            if event_attrs.get(f"{ATTR_PREFIX}spanless") is True:
+                owner = None
             event: dict[str, Any] = {
                 **common,
                 "event_id": (event_attrs.get(f"{ATTR_PREFIX}event_id")
@@ -643,7 +646,7 @@ def import_payload(payload: dict[str, Any],
                 "ts": ts,
                 "observed_at": (event_attrs.get(f"{ATTR_PREFIX}observed_at")
                                 or ts),
-                "span_id": owner or common["span_id"],
+                "span_id": owner,
                 # A discrete event carries its OWN privacy/lineage; taking the
                 # enclosing span's would mislabel it.
                 "privacy": event_attrs.get(f"{ATTR_PREFIX}privacy"),

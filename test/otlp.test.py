@@ -334,6 +334,27 @@ check("events on real spans and the container return once with their original ow
       [(e["event_id"], e["span_id"]) for e in collision_back if e["type"] == "event"]
       == [("checkpoint-id", "collision#events"), ("detached-id", "not-in-export")])
 
+for with_task in (False, True):
+    ownerless = export_fixture("ownerless", "hermes", "s1")
+    ownerless.update(start=TS % 0, end=TS % 1, events=[
+        {"name": "trace-note", "span_id": None, "ts": TS % 1, "event_id": "trace-note-id"},
+        {"name": "empty-owner", "span_id": "", "ts": TS % 1, "event_id": "empty-owner-id"},
+    ])
+    if with_task:
+        ownerless["spans"][0].update(kind="task", span_id="task")
+    ownerless_payload = export_trace(ownerless)
+    wire_spans = ownerless_payload["resourceSpans"][0]["scopeSpans"][0]["spans"]
+    carrier = next(s for s in wire_spans if s.get("events"))
+    check(f"events without an exported owner remain visible in OTLP (task={with_task})",
+          attrs_of(carrier).get("agent_trace.span_id", {}).get("stringValue")
+          == ("task" if with_task else "ownerless#events")
+          and [e["name"] for e in carrier["events"]] == ["trace-note", "empty-owner"])
+    imported_notes = [e for e in import_payload(ownerless_payload) if e["type"] == "event"]
+    check(f"round trip does not substitute the carrier for a missing or empty owner (task={with_task})",
+          [(e["event_id"], e["span_id"]) for e in imported_notes]
+          == [("trace-note-id", None), ("empty-owner-id", "")]
+          and all(not validate_event(e) for e in imported_notes))
+
 
 batch = [export_fixture("t1", "hermes", "s1"),
          export_fixture("t2", "hermes", "s1"),
