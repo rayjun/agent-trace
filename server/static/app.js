@@ -924,7 +924,11 @@ async function renderExperimentDetail(id) {
         ${evalIds.map(x => {
           const s = (r.scores || {})[x];
           if (!s) return `<td class="dim">—</td>`;
-          return `<td title="${esc((s.evidence || []).join("\n"))}">${s.passed ? "✅" : "❌"} ${s.score}${s.confidence < 0.5 ? " <span class='dim'>?</span>" : ""}</td>`;
+          const evidence = esc((s.evidence || []).join("\n") || s.error);
+          if (s.error || !(s.confidence > 0)) {
+            return `<td class="dim" title="${evidence}">${s.error ? "evaluator error" : "no signal"}</td>`;
+          }
+          return `<td title="${evidence}">${s.passed ? "✅" : "❌"} ${s.score}${s.confidence < 0.5 ? " <span class='dim'>?</span>" : ""}</td>`;
         }).join("")}
         <td class="mono">${fmtTok(r.tokens_in)} / ${fmtTok(r.tokens_out)}</td>
         <td class="mono">${r.cost_usd == null ? "<span class='dim'>unknown</span>" : "$" + r.cost_usd.toFixed(4)}</td>

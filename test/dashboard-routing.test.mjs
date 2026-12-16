@@ -210,6 +210,32 @@ for (const [route, endpoint, detail] of [
   });
 }
 
+test("experiment verdict cells distinguish unmeasured scores from failures", async () => {
+  const scores = {
+    "det:budget": { passed: false, score: 0, confidence: 0, evidence: ["usage <not captured>"] },
+    "llm:judge": { passed: false, score: 0, confidence: 0, error: 'judge "offline"' },
+    "det:no_errors": { passed: false, score: 0, confidence: 1, evidence: ["span failed"] },
+    "det:tests_pass": { passed: true, score: 1, confidence: 1 },
+    "det:claimed_vs_actual": { passed: true, score: 0.5, confidence: 0.2 },
+  };
+  for (const [id, score] of Object.entries(scores)) score.evaluator_id = id;
+  const detail = {
+    name: "e", dataset_id: "d", dataset_version: 1,
+    evaluator_ids: Object.fromEntries([...Object.keys(scores), "not-run"].map(id => [id, "1"])),
+    runs: [{ example_id: "x", trace_id: "demo", status: "error", scores }],
+  };
+  const ui = load("#/experiment/demo", { request: () => detail });
+  await ui.router();
+  const html = ui.els.app.innerHTML;
+  const row = html.match(/<tbody>\s*<tr>([\s\S]*?)<\/tr>/)?.[1] ?? "";
+  const cells = [...row.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].slice(3, -2);
+  assert.deepEqual(cells.map(([, content]) => content.replace(/<[^>]*>/g, "")),
+    ["no signal", "evaluator error", "❌ 0", "✅ 1", "✅ 0.5 ?", "—"]);
+  assert.match(cells[0][0], /title="usage &lt;not captured&gt;"/);
+  assert.match(cells[1][0], /title="judge &quot;offline&quot;"/);
+  assert.match(cells[2][0], /title="span failed"/);
+});
+
 // 5. an unknown route lands on the overview rather than rendering nothing
 {
   const { calls } = await routeFor("#/nonsense");
