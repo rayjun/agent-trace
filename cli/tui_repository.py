@@ -26,6 +26,7 @@ from core.review_git import checkout_identity
 from core.review_tasks import ACTIVITY_LABELS, TaskItem, checkout_key, next_task_action, task_review_state
 from herdr_review import PaneReview, herdr_request, task_source
 from panel.text import sane
+from tui_data import LocalBackend
 
 Evidence = tuple[str, str, str | None, str | None]
 
@@ -170,7 +171,7 @@ class RepositoryScreen(ModalScreen[Evidence | None]):
         Binding("z", "archive_task", "Archive task"),
     ]
 
-    def __init__(self, root: Path, backend: Any, *, pane: PaneReview | None = None,
+    def __init__(self, root: Path, backend: LocalBackend, *, pane: PaneReview | None = None,
                  continue_task: bool = False, inbox_parent: bool = False,
                  expected_task: TaskItem | None = None) -> None:
         super().__init__()
