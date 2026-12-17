@@ -89,14 +89,18 @@ def _instant_us(value: str | None) -> int | None:
         return None
 
 
+def _register_instant_us(store: TraceStore) -> None:
+    # Connections are thread-local; register on the connection doing this query.
+    store._conn().create_function("trace_instant_us", 1, _instant_us, deterministic=True)
+
+
 def _since_instant(store: TraceStore, since: str) -> int:
     instant = _instant_us(since)
     if instant is None:
         raise InvalidSinceError(
             "invalid since: expected ISO YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS"
             "[.ffffff](Z|+HH:MM); dates use UTC, timestamps require a timezone")
-    # Connections are thread-local; register on the connection doing this query.
-    store._conn().create_function("trace_instant_us", 1, _instant_us, deterministic=True)
+    _register_instant_us(store)
     return instant
 
 
@@ -230,6 +234,13 @@ _SPAN_METADATA = (
 )
 
 
+_OTHER_TRACE_STARTS = (
+    "SELECT MIN(trace_instant_us(start_ts)) AS start_us FROM spans"
+    " WHERE session_id = ? AND adapter_id = ? AND trace_id != ? AND start_ts IS NOT NULL"
+    " GROUP BY trace_id HAVING start_us IS NOT NULL"
+)
+
+
 def get_trace(store: TraceStore, trace_id: str, *,
               summary: bool = False, agent: str | None = None,
               session: str | None = None, sessionless: bool = False) -> dict[str, Any] | None:
@@ -274,12 +285,27 @@ def get_trace(store: TraceStore, trace_id: str, *,
             "SELECT payload FROM events WHERE trace_id = ? AND adapter_id = ?"
             " AND session_id IS ? AND type = 'event' ORDER BY ts, rowid", params))
     ]
+    # A span whose window CONTAINS the start of another trace in the same session
+    # was interrupted: the process died or the session was resumed between its
+    # two halves, so its duration is a gap rather than work (one codex span
+    # "took" 26 days that way). Structural, so no threshold to tune, and a
+    # genuine long call has nothing else starting inside it.
+    starts: list[int] = []
+    if session_id is not None:
+        _register_instant_us(store)
+        starts = [r["start_us"] for r in store.query(
+            _OTHER_TRACE_STARTS + " ORDER BY start_us", (session_id, adapter, trace_id))]
+
     first_ts = last_ts = ""
     first_us: int | None = None
     last_us: int | None = None
     for span in spans:
         start, end = span["start"], span["end"]
         start_us, end_us = _instant_us(start), _instant_us(end)
+        if start and end:
+            next_start = bisect_right(starts, start_us) if start_us is not None else len(starts)
+            span["duration_suspect"] = (end_us is not None and next_start < len(starts)
+                                        and starts[next_start] < end_us)
         if start_us is None:
             start, start_us = end, end_us
         if end_us is None:
@@ -303,24 +329,6 @@ def get_trace(store: TraceStore, trace_id: str, *,
     # span). Looking only at this trace's spans therefore found nothing on every
     # trace. Prefer a snapshot that carries `git` — a bare `cwd` is not what a
     # reader came for — and fall back to any resource at all.
-    # A span whose window CONTAINS the start of another trace in the same session
-    # was interrupted: the process died or the session was resumed between its
-    # two halves, so its duration is a gap rather than work (one codex span
-    # "took" 26 days that way). Structural, so no threshold to tune, and a
-    # genuine long call has nothing else starting inside it.
-    starts: list[str] = []
-    session_id = rows[0]["session_id"]
-    if session_id:
-        starts = [r["start_ts"] for r in store.query(
-            "SELECT MIN(start_ts) AS start_ts FROM spans"
-            " WHERE session_id = ? AND adapter_id = ? AND trace_id != ? AND start_ts IS NOT NULL"
-            " GROUP BY trace_id ORDER BY start_ts", (session_id, adapter, trace_id))]
-    for span in spans:
-        begin, finish = span.get("start"), span.get("end")
-        if begin and finish:
-            next_start = bisect_right(starts, begin)
-            span["duration_suspect"] = next_start < len(starts) and starts[next_start] < finish
-
     workspace = _session_workspace(store, rows[0]["session_id"],
                                    [s.get("resource") for s in spans], adapter)
     return {
@@ -423,12 +431,14 @@ def get_span(store: TraceStore, trace_id: str, span_id: str, *,
     span = _row_to_span(row)
     begin, finish = span["start"], span["end"]
     if begin and finish:
-        other = store.one(
-            "SELECT 1 FROM (SELECT MIN(start_ts) AS start_ts FROM spans"
-            " WHERE session_id IS ? AND adapter_id = ? AND trace_id != ? AND start_ts IS NOT NULL"
-            " GROUP BY trace_id) WHERE start_ts > ? AND start_ts < ? LIMIT 1",
-            (session_id, adapter, trace_id, begin, finish))
-        span["duration_suspect"] = other is not None
+        begin_us, finish_us = _instant_us(begin), _instant_us(finish)
+        span["duration_suspect"] = False
+        if session_id is not None and begin_us is not None and finish_us is not None:
+            _register_instant_us(store)
+            other = store.one(f"SELECT 1 FROM ({_OTHER_TRACE_STARTS})"
+                              " WHERE start_us > ? AND start_us < ? LIMIT 1",
+                              (session_id, adapter, trace_id, begin_us, finish_us))
+            span["duration_suspect"] = other is not None
     return {**span, "trace_id": row["trace_id"], "session_id": session_id,
             "adapter_id": adapter}
 

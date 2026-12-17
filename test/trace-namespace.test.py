@@ -166,6 +166,45 @@ class NamespaceTests(unittest.TestCase):
         self.assertEqual(span['input'], 'a-payload')
         self.assertFalse(span['duration_suspect'])
 
+    def test_resume_gap_flags_compare_actual_instants_in_trace_and_span_views(self):
+        for span, begin, finish in (
+            ('inside', '2026-11-12T08:00:00.1+08:00', '2026-11-12T00:00:02Z'),
+            ('boundary', '2026-11-12T00:00:02Z', '2026-11-12T00:00:04Z'),
+            ('non-first', '2026-11-12T00:00:04Z', '2026-11-12T00:00:06Z'),
+        ):
+            self.span(span=span, start_ts=begin, end_ts=finish)
+        for trace, span, start in (
+            ('resume', 'first', '2026-11-12T00:00:01Z'),
+            ('adjacent', 'first', '2026-11-12T01:00:04+01:00'),
+            ('earlier', 'first', '2026-11-12T08:00:00.1+08:00'),
+            ('earlier', 'second', '2026-11-12T00:00:05Z'),
+        ):
+            self.span(trace=trace, span=span, start_ts=start, end_ts=None, ended=0)
+        code, trace = self.get('/api/traces/a')
+        self.assertEqual(code, 200)
+        for span in trace['spans']:
+            with self.subTest(span=span['span_id']):
+                expected = span['span_id'] == 'inside'
+                code, detail = self.get('/api/traces/a/spans/' + span['span_id'])
+                self.assertEqual(code, 200)
+                self.assertEqual((span['duration_suspect'], detail['duration_suspect']),
+                                 (expected, expected))
+        self.assertEqual({span['span_id'] for span in trace['spans']},
+                         {'inside', 'boundary', 'non-first'})
+
+    def test_resume_gap_flags_distinguish_empty_and_missing_session(self):
+        for session, selector, expected in (('', 'session=', True),
+                                            (None, 'sessionless=1', False)):
+            self.span(session=session)
+            self.span(session=session, trace='next', start_ts='2026-11-12T00:00:05Z')
+            with self.subTest(session=session):
+                code, trace = self.get('/api/traces/a?agent=a&' + selector)
+                self.assertEqual(code, 200)
+                code, span = self.get('/api/traces/a/spans/own?agent=a&' + selector)
+                self.assertEqual(code, 200)
+                self.assertEqual((trace['spans'][0]['duration_suspect'], span['duration_suspect']),
+                                 (expected, expected))
+
     def test_literal_once_decode_unique_legacy_and_export(self):
         trace, span, agent, session = '雪/spans/%2F', 'p/%2F', '适配器/%2F+', 'same/%2F+'
         self.span(agent=agent, session=session, trace=trace, span=span)
