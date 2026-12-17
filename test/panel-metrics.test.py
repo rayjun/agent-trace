@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.join(ROOT, "common"))
 sys.path.insert(0, ROOT)
 
 from panel.metrics import (  # noqa: E402
-    P95_MIN_SAMPLES, Accumulator, Metrics, collect, health, human_bytes,
+    P95_MIN_SAMPLES, Accumulator, Metrics, Turn, _finish, collect, health, human_bytes,
     human_ms, percentiles, render_line, render_overlay, sparkline,
 )
 from panel.text import strip_ansi  # noqa: E402
@@ -456,6 +456,38 @@ check("a turn whose window contains another turn's start is marked interrupted",
 check("...and its wall clock is excluded from the work total",
       m_over.total_work_ms < sum(t.work_ms for t in m_over.turns),
       f"{m_over.total_work_ms} vs {sum(t.work_ms for t in m_over.turns)}")
+
+section("interruption detection: strict bounds and bounded comparisons")
+
+windows = [(2, 4), (0, 2), (2, 4), (4, 4), (1, 5), (None, 8), (8, None)]
+turns = {(0, i): Turn(index=i, first_ts=iso(a) if a is not None else None,
+                      last_ts=iso(b) if b is not None else None)
+         for i, (a, b) in enumerate(windows)}
+expected = [a is not None and b is not None
+            and any(x is not None and a < x < b for x, _ in windows)
+            for a, b in windows]
+actual = [t.interrupted for t in _finish(Metrics(), turns).turns]
+check("matches strict scan with unsorted, equal and missing endpoints",
+      actual == expected, str(actual))
+
+
+class CountedTimestamp(str):
+    comparisons = 0
+
+    def __lt__(self, other: str) -> bool:
+        CountedTimestamp.comparisons += 1
+        return super().__lt__(other)
+
+
+n_turns = 1024
+long_session = {(0, i): Turn(index=i, first_ts=CountedTimestamp(iso(i * 2)),
+                             last_ts=CountedTimestamp(iso(i * 2 + 1)))
+                for i in range(n_turns)}
+finished = _finish(Metrics(), long_session)
+check("long sequential session has no interrupted turns",
+      not any(t.interrupted for t in finished.turns))
+check("long sequential session avoids scanning all starts per turn",
+      CountedTimestamp.comparisons < 32 * n_turns, str(CountedTimestamp.comparisons))
 
 # ---------------------------------------------------------------------------
 section("what a live pane caught that the pty harness did not")

@@ -23,6 +23,7 @@ import copy
 import math
 import sqlite3
 import time
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Sequence
@@ -412,7 +413,7 @@ def _fold(m: Metrics, turns: dict[tuple[Any, Any], Turn],
 
 
 def _finish(m: Metrics, turns: dict[tuple[Any, Any], Turn]) -> Metrics:
-    """Derive the per-turn wall clock and the open marker. O(turns), not O(events).
+    """Derive per-turn wall time and markers in O(turns log turns).
 
     Rebuilt on every call so the result is a pure function of the folded
     records: an incremental caller must be able to ask for the numbers again
@@ -434,11 +435,12 @@ def _finish(m: Metrics, turns: dict[tuple[Any, Any], Turn]) -> Metrics:
         # meaningless.
         newest = max(m.turns, key=lambda t: t.first_ts or "")
         newest.open = True
-    starts = [t.first_ts for t in turns.values() if t.first_ts]
+    starts = sorted(t.first_ts for t in m.turns if t.first_ts)
     for turn in turns.values():
         begin, finish = turn.first_ts, turn.last_ts
         if begin and finish:
-            turn.interrupted = any(begin < other < finish for other in starts)
+            next_start = bisect_right(starts, begin)
+            turn.interrupted = next_start < len(starts) and starts[next_start] < finish
 
     # One envelope for the session, not the SUM of per-turn spans: spans can
     # overlap (a resumed run, a late record), and summing them double-counts the
@@ -465,7 +467,7 @@ def collect(recs: Iterable[dict[str, Any]]) -> Metrics:
 
 
 class Accumulator:
-    """Metrics that survive a redraw, so an appended record costs O(1).
+    """Metrics that survive a redraw, so an appended record costs O(1) to fold.
 
     The panel repaints several times a second and the window can hold thousands
     of records; re-walking it each time cost 55ms per pass at 10k records (more
@@ -510,8 +512,7 @@ class Accumulator:
         counters are frozen per call, so a caller that keeps one frame's metrics
         does not watch them change under it (the first test written for this
         class did exactly that and read a mutated total). The sample lists are
-        shared and append-only, which is what keeps this O(turns) per frame
-        instead of O(records).
+        shared and append-only; unchanged records do not need to be folded again.
         """
         if not recs:
             if self._head is not None:
