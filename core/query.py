@@ -20,7 +20,7 @@ from bisect import bisect_right
 from datetime import datetime, timezone
 from typing import Any
 
-from core.storage.sqlite_store import TraceStore, _duration_ms
+from core.storage.sqlite_store import TraceStore
 
 class AmbiguousSessionError(ValueError):
     """A literal session ID exists in more than one adapter namespace."""
@@ -94,13 +94,12 @@ def _register_instant_us(store: TraceStore) -> None:
     store._conn().create_function("trace_instant_us", 1, _instant_us, deterministic=True)
 
 
-def _since_instant(store: TraceStore, since: str) -> int:
+def _since_instant(since: str) -> int:
     instant = _instant_us(since)
     if instant is None:
         raise InvalidSinceError(
             "invalid since: expected ISO YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS"
             "[.ffffff](Z|+HH:MM); dates use UTC, timestamps require a timezone")
-    _register_instant_us(store)
     return instant
 
 
@@ -118,7 +117,29 @@ def _session_agent(store: TraceStore, session_id: str, agent: str | None) -> str
     return adapters[0] if adapters else None
 
 
-_SPAN_START_TS = "COALESCE(s.start_ts, s.end_ts)"
+_INSTANT_BYTES = 8
+
+
+def _instant_key(instant: int) -> bytes:
+    # Bias signed microseconds so SQLite's byte order matches chronological order.
+    return (instant + (1 << 63)).to_bytes(_INSTANT_BYTES, "big")
+
+
+def _trace_time_key(primary: str | None, fallback: str | None) -> bytes | None:
+    instant = _instant_us(primary)
+    text = primary
+    if instant is None:
+        instant = _instant_us(fallback)
+        text = fallback
+    return _instant_key(instant) + text.encode() if instant is not None and text is not None else None
+
+
+def _register_trace_time_key(store: TraceStore) -> None:
+    store._conn().create_function("trace_time_key", 2, _trace_time_key, deterministic=True)
+
+
+_TRACE_FIRST_KEY = "MIN(trace_time_key(s.start_ts, s.end_ts))"
+_TRACE_FIRST_INSTANT = f"substr({_TRACE_FIRST_KEY}, 1, {_INSTANT_BYTES})"
 _TRACE_UNCLOSED = "SUM(s.ended = 0 AND s.synthetic = 0)"
 _TRACE_ERRORS = "SUM(s.status IN ('error','interrupted','cancelled') AND s.synthetic = 0)"
 _TRACE_GROUP_BY = " GROUP BY s.adapter_id, s.session_id, s.trace_id"
@@ -131,8 +152,8 @@ _TRACE_STATUS_FILTERS = {
 
 _TRACE_SELECT = f"""
 SELECT s.trace_id AS trace_id,
-       MIN({_SPAN_START_TS}) AS first_ts,
-       MAX(COALESCE(s.end_ts, s.start_ts)) AS last_ts,
+       {_TRACE_FIRST_KEY} AS first_key,
+       MAX(trace_time_key(s.end_ts, s.start_ts)) AS last_key,
        COUNT(*) AS span_count,
        -- Synthetic task rows only MIRROR their children, so letting them vote
        -- in these aggregates is self-fulfilling: a root marked `interrupted`
@@ -163,15 +184,21 @@ def _trace_status(errors: int, unclosed: int) -> str:
 
 
 def _row_to_trace(row: sqlite3.Row) -> dict[str, Any]:
+    first: bytes | None = row["first_key"]
+    last: bytes | None = row["last_key"]
+    duration_ms = None
+    if first is not None and last is not None:
+        elapsed_us = int.from_bytes(last[:_INSTANT_BYTES], "big") - int.from_bytes(first[:_INSTANT_BYTES], "big")
+        duration_ms = max(0, elapsed_us) // 1000
     return {
         "trace_id": row["trace_id"],
         "name": row["root_name"] or "trace",
         "adapter_id": row["adapter_id"],
         "session_id": row["session_id"],
         "status": _trace_status(row["errors"], row["unclosed"]),
-        "start": row["first_ts"],
-        "end": row["last_ts"],
-        "duration_ms": _duration_ms(row["first_ts"], row["last_ts"]),
+        "start": first[_INSTANT_BYTES:].decode() if first is not None else None,
+        "end": last[_INSTANT_BYTES:].decode() if last is not None else None,
+        "duration_ms": duration_ms,
         "span_count": row["span_count"],
         "unclosed": row["unclosed"],
         "tokens": {
@@ -205,8 +232,9 @@ def list_traces(store: TraceStore, *, agent: str | None = None,
     if status is not None and status in _TRACE_STATUS_FILTERS:
         having.append(_TRACE_STATUS_FILTERS[status])
     if since is not None:
-        having.append(f"MIN(trace_instant_us({_SPAN_START_TS})) >= ?")
-        params.append(_since_instant(store, since))
+        having.append(f"{_TRACE_FIRST_INSTANT} >= ?")
+        params.append(_instant_key(_since_instant(since)))
+    _register_trace_time_key(store)
 
     filters = (" WHERE " + " AND ".join(where) if where else "") + _TRACE_GROUP_BY
     if having:
@@ -216,7 +244,7 @@ def list_traces(store: TraceStore, *, agent: str | None = None,
     total = total_row["n"] if total_row else 0
     rows = store.query(
         _TRACE_SELECT + filters
-        + " ORDER BY first_ts DESC, s.adapter_id, s.session_id, s.trace_id LIMIT ? OFFSET ?",
+        + f" ORDER BY {_TRACE_FIRST_INSTANT} DESC, s.adapter_id, s.session_id, s.trace_id LIMIT ? OFFSET ?",
         tuple(params) + (limit, offset))
     return {"total": total, "traces": [_row_to_trace(r) for r in rows]}
 
@@ -462,7 +490,8 @@ def list_sessions(store: TraceStore, *, limit: int = 100, offset: int = 0,
             params.append(value)
     if since is not None:
         where.append("trace_instant_us(s.last_ts) >= ?")
-        params.append(_since_instant(store, since))
+        params.append(_since_instant(since))
+        _register_instant_us(store)
     clause = " WHERE " + " AND ".join(where) if where else ""
     total_row = store.one("SELECT COUNT(*) AS n FROM sessions s" + clause,
                           tuple(params))
@@ -528,8 +557,9 @@ def session_metrics(store: TraceStore, session_id: str, *,
     for column in ("input_tokens", "output_tokens", "cache_read_tokens"):
         recent_sql = recent_sql.replace(f"SUM(COALESCE(s.{column}, 0))",
                                         f"SUM(s.{column})")
+    _register_trace_time_key(store)
     recent = store.query(recent_sql +
-                         " ORDER BY first_ts DESC, s.trace_id LIMIT 24", (session_id, adapter))
+                         f" ORDER BY {_TRACE_FIRST_INSTANT} DESC, s.trace_id LIMIT 24", (session_id, adapter))
     slowest = sorted(measured, key=lambda r: (-r["duration_ms"], r["trace_id"],
                                              r["span_id"]))[:10]
     return {

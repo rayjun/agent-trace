@@ -344,6 +344,38 @@ class SessionIdentity(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertEqual(http, result)
 
+    def test_trace_list_bounds_and_pagination_use_actual_instants(self):
+        first = "2026-11-12T01:00:00.00101+01:00"
+        last = "2026-11-11T19:00:02.00201-05:00"
+        self.span(trace="mixed", span="first", start_ts="invalid", end_ts=first)
+        self.span(trace="mixed", span="last", start_ts=last, end_ts=None)
+        self.span(trace="mixed", span="middle", start_ts="2026-11-12T00:00:01.000Z",
+                  end_ts="2026-11-12T00:00:02.002009Z")
+        self.span(trace="newest", start_ts="2026-11-11T19:00:01-05:00", end_ts=None)
+        self.span(trace="same-start", start_ts="2026-11-12T00:00:00.001010Z", end_ts=None)
+        self.span(trace="pre-epoch", start_ts="1969-12-31T23:59:59.999999Z", end_ts=None)
+        self.span(trace="unknown", start_ts=None, end_ts=None)
+
+        status, listing = self.get("/api/traces")
+        self.assertEqual(status, 200)
+        self.assertEqual(listing["total"], 5)
+        self.assertEqual([row["trace_id"] for row in listing["traces"]],
+                         ["newest", "mixed", "same-start", "pre-epoch", "unknown"])
+        status, page = self.get("/api/traces?" + urlencode({"since": first, "limit": 1, "offset": 1}))
+        self.assertEqual(status, 200)
+        self.assertEqual(page["total"], 3)
+        row, = page["traces"]
+        self.assertEqual((row["trace_id"], row["start"], row["end"], row["duration_ms"]),
+                         ("mixed", first, last, 2001))
+        status, detail = self.get("/api/traces/mixed")
+        self.assertEqual(status, 200)
+        keys = ("start", "end", "duration_ms")
+        self.assertEqual(tuple(row[key] for key in keys), tuple(detail[key] for key in keys))
+        self.assertEqual(tuple(listing["traces"][-1][key] for key in keys), (None, None, None))
+        status, metrics = self.get("/api/sessions/same/metrics")
+        self.assertEqual(status, 200)
+        self.assertEqual(metrics["recent_traces"], listing["traces"])
+
     def test_trace_detail_bounds_use_instants_and_ignore_missing_times(self):
         first = "2026-11-12T01:00:00.00101+01:00"
         last = "2026-11-11T19:00:02.00201-05:00"
