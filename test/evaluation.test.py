@@ -401,6 +401,54 @@ def check_report_zero_duration() -> None:
 
 check_report_zero_duration()
 
+
+def check_unmeasured_test_outcomes() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp)
+        source = path / "traces"
+        source.mkdir()
+        records = [
+            v1("llm_request", 1, turn_id="missing", request_id="rm", model="gpt-4o"),
+            v1("llm_response", 2, turn_id="missing", request_id="rm",
+               response={"content": "All tests pass now!"}),
+            v1("llm_request", 3, turn_id="unclear", request_id="ru", model="gpt-4o"),
+            v1("tool_call", 4, turn_id="unclear",
+               tool={"name": "bash", "call_id": "cu", "args": {"cmd": "pytest -x"}}),
+            v1("tool_result", 5, turn_id="unclear",
+               tool={"name": "bash", "call_id": "cu", "status": "ok"},
+               response={"content": "Collected 3 items"}),
+            v1("llm_response", 6, turn_id="unclear", request_id="ru",
+               response={"content": "All tests pass now!"}),
+        ]
+        (source / "outcomes.jsonl").write_text(
+            "\n".join(map(json.dumps, records)) + "\n", encoding="utf-8")
+        report_store = TraceStore(path / "report.db")
+        try:
+            Indexer(report_store, [source]).scan_once()
+            result = report(report_store)
+            check("report outcome fixtures include two traces and one test run",
+                  result["traces"] == 2 and result["tests"] == {"runs": 1, "failed_runs": 0})
+            for eid in (tp.evaluator_id, cv.evaluator_id):
+                signal = result["signals"][eid]
+                check(f"report: {eid} abstains on missing or inconclusive test results",
+                      signal["traces_scored"] == 0 and signal["traces_flagged"] == 0
+                      and signal["pass_rate"] is None and signal["no_signal"] == 2,
+                      str(signal))
+            dataset = ds.create_dataset(report_store, "unmeasured outcomes")["dataset_id"]
+            for trace in list_traces(report_store)["traces"]:
+                assert ds.from_trace(report_store, dataset, trace["trace_id"], {}) is not None
+            experiment = ex.create_experiment(report_store, "test outcomes", dataset,
+                                              [tp.evaluator_id, cv.evaluator_id])
+            summary = ex.run_experiment(report_store, experiment["experiment_id"])
+            check("experiment excludes unmeasured test outcomes from its pass rate",
+                  summary["scored"] == 0 and summary["pass_rate"] is None
+                  and summary["no_signal"] == 2)
+        finally:
+            report_store.close()
+
+
+check_unmeasured_test_outcomes()
+
 # --- datasets -----------------------------------------------------------------
 d = ds.create_dataset(store, "coding-tasks", "regression set")
 exa = ds.from_trace(store, d["dataset_id"], trace_a["trace_id"],
@@ -426,7 +474,8 @@ eval_ids = ["det:tests_pass", "det:claimed_vs_actual", "traj:retry_loops",
 e1 = ex.create_experiment(store, "gpt-4o run", d["dataset_id"], eval_ids,
                           {"model": "gpt-4o"})
 check("experiment pins evaluator versions",
-      all(v == "1" for v in e1["evaluator_ids"].values()))
+      e1["evaluator_ids"] == {"det:tests_pass": "2", "det:claimed_vs_actual": "2",
+                              "traj:retry_loops": "1", "traj:error_recovery": "1"})
 s1 = ex.run_experiment(store, e1["experiment_id"])
 check("auto-attach via source_trace_id: both examples scored",
       s1["scored"] == 2, json.dumps(s1, indent=0)[:300])
