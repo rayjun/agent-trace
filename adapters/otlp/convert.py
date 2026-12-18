@@ -39,6 +39,11 @@ SCOPE_VERSION = "2"
 
 ATTR_PREFIX = "agent_trace."
 
+# OpenTelemetry GenAI cache counts are a breakdown of input tokens.
+_CACHE_READ = "gen_ai.usage.cache_read.input_tokens"
+_CACHE_WRITE = "gen_ai.usage.cache_creation.input_tokens"
+_LEGACY_CACHE_READ = "gen_ai.usage.cached_input_tokens"
+
 #: OTLP span kind enum.
 _KIND_INTERNAL, _KIND_SERVER, _KIND_CLIENT = 1, 2, 3
 _STATUS_UNSET, _STATUS_OK, _STATUS_ERROR = 0, 1, 2
@@ -170,6 +175,8 @@ def _span_attributes(span: dict[str, Any], adapter_id: str,
     attrs = span.get("attributes") or {}
     model = span.get("model") or attrs.get("model")
     tokens = span.get("tokens") or {}
+    usage = attrs.get("usage")
+    cache_write = usage.get("cache_write_tokens") if isinstance(usage, dict) else None
     envelope = event or {}
     pairs: list[tuple[str, Any]] = [
         ("gen_ai.system", adapter_id),
@@ -179,7 +186,9 @@ def _span_attributes(span: dict[str, Any], adapter_id: str,
         ("gen_ai.request.model", model),
         ("gen_ai.usage.input_tokens", tokens.get("input")),
         ("gen_ai.usage.output_tokens", tokens.get("output")),
-        ("gen_ai.usage.cached_input_tokens", tokens.get("cache_read")),
+        (_CACHE_READ, tokens.get("cache_read")),
+        (_CACHE_WRITE, cache_write),
+        (_LEGACY_CACHE_READ, tokens.get("cache_read")),
         # --- our semantics, namespaced ---
         (f"{ATTR_PREFIX}span_kind", span.get("kind")),
         # OTLP has ONE error code for every failure, so the exact canonical
@@ -484,10 +493,14 @@ def _canonical_span(attrs: dict[str, Any], span: dict[str, Any]) -> dict[str, An
     model = attrs.get("gen_ai.request.model") or attrs.get("gen_ai.response.model")
     if model:
         attributes["model"] = model
+    cache_read = attrs.get(_CACHE_READ)
+    if cache_read is None:
+        cache_read = attrs.get(_LEGACY_CACHE_READ)
     usage = {k: v for k, v in (
         ("input_tokens", attrs.get("gen_ai.usage.input_tokens")),
         ("output_tokens", attrs.get("gen_ai.usage.output_tokens")),
-        ("cache_read_tokens", attrs.get("gen_ai.usage.cached_input_tokens")),
+        ("cache_read_tokens", cache_read),
+        ("cache_write_tokens", attrs.get(_CACHE_WRITE)),
     ) if v is not None}
     if usage:
         attributes["usage"] = usage

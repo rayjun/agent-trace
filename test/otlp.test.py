@@ -96,6 +96,10 @@ check("span times export as exact nanoseconds",
 check("GenAI semantic conventions emitted",
       attrs_of(llm).get("gen_ai.request.model", {}).get("stringValue") == "gpt-4o"
       and attrs_of(llm).get("gen_ai.usage.input_tokens", {}).get("intValue") == "300")
+check("GenAI cache usage exports both standard fields and the legacy read alias",
+      [attrs_of(llm).get(f"gen_ai.usage.{key}") for key in
+       ("cache_read.input_tokens", "cache_creation.input_tokens", "cached_input_tokens")]
+      == [{"intValue": "100"}, {"intValue": "25"}, {"intValue": "100"}])
 check("session carried in our namespace",
       attrs_of(llm).get("agent_trace.session_id", {}).get("stringValue") == "s1")
 check("parent link preserved for tool spans",
@@ -193,6 +197,8 @@ foreign = {"resourceSpans": [{
             {"key": "gen_ai.request.model", "value": {"stringValue": "gpt-4o"}},
             {"key": "gen_ai.usage.input_tokens", "value": {"intValue": "500"}},
             {"key": "gen_ai.usage.output_tokens", "value": {"intValue": "60"}},
+            {"key": "gen_ai.usage.cache_read.input_tokens", "value": {"intValue": "120"}},
+            {"key": "gen_ai.usage.cache_creation.input_tokens", "value": {"intValue": "30"}},
         ],
         "status": {"code": 0},
     }]}]}]}
@@ -207,7 +213,8 @@ check("foreign span kind inferred from gen_ai.operation.name",
       foreign_events[0]["span"]["kind"] == "llm")
 check("foreign usage mapped",
       (foreign_events[1]["span"].get("attributes") or {})
-      .get("usage", {}).get("input_tokens") == 500)
+      .get("usage") == {"input_tokens": 500, "output_tokens": 60,
+                        "cache_read_tokens": 120, "cache_write_tokens": 30})
 foreign_times = [(e["type"], e["ts"]) for e in foreign_events]
 check("foreign times truncate to milliseconds without crossing boundaries",
       foreign_times == [
@@ -229,6 +236,8 @@ for e in foreign_events:
     store.ingest(e)
 foreign_trace = get_trace(store, foreign_events[0]["trace_id"], agent="my-otel-app")
 assert foreign_trace is not None
+check("standard OTLP cache reads reach the stored token breakdown",
+      foreign_trace["spans"][0]["tokens"]["cache_read"] == 120)
 foreign_export = export_trace(foreign_trace)
 foreign_spans = foreign_export["resourceSpans"][0]["scopeSpans"][0]["spans"]
 check("an event on a known span exports directly on that span without a container",
@@ -253,6 +262,22 @@ check("OTLP error status -> canonical error with message",
       fe[-1]["span"]["status"] == "error"
       and fe[-1]["span"]["error"]["message"] == "tool blew up")
 check("execute_tool kind -> tool span", fe[0]["span"]["kind"] == "tool")
+
+foreign_span = foreign["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+for read_key, expected in ((None, 90), ("cache_read.input_tokens", 0)):
+    cache_attrs = [{"key": "gen_ai.usage.cached_input_tokens", "value": {"intValue": "90"}}]
+    if read_key is not None:
+        cache_attrs.extend({"key": f"gen_ai.usage.{key}", "value": {"intValue": "0"}}
+                           for key in (read_key, "cache_creation.input_tokens"))
+    cache_payload = {"resourceSpans": [{"scopeSpans": [{"spans": [
+        {**foreign_span, "attributes": cache_attrs},
+    ]}]}]}
+    cache_end, = [e for e in import_payload(cache_payload) if e["type"] == "span_end"]
+    expected_usage = {"cache_read_tokens": expected}
+    if read_key is not None:
+        expected_usage["cache_write_tokens"] = 0
+    check(f"OTLP cache usage preserves legacy fallback and explicit zero ({read_key})",
+          cache_end["span"]["attributes"]["usage"] == expected_usage)
 
 def export_fixture(trace_id: str, adapter_id: str, session_id: str | None) -> dict:
     return {"trace_id": trace_id, "adapter_id": adapter_id, "session_id": session_id,
