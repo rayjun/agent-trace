@@ -295,6 +295,36 @@ fa = get_evaluator("traj:first_action_latency")
 check("first_action_latency: A acts in 1 min",
       fa.evaluate(example, view_a).passed)
 
+model_call = {"kind": "llm"}
+late_action = {"kind": "tool", "span_id": "late", "name": "read",
+               "start": "2026-10-17T10:01:30.000Z"}
+early_action = {"kind": "agent", "span_id": "early", "name": "inspect",
+                "start": "2026-10-17T11:00:30.12+01:00"}
+latency_start = "2026-10-17T10:00:00.1Z"
+latency = fa.evaluate(example, TraceView({
+    "start": latency_start, "spans": [model_call, late_action, early_action],
+}))
+check("first_action_latency: earliest instant wins across offsets and fractional precision",
+      latency.passed and latency.evidence == ["first action early (inspect) after 30020ms"],
+      str(latency.to_dict()))
+
+for start, actions in (
+    (None, [early_action]),
+    (latency_start, [{**early_action, "start": "invalid"}, late_action]),
+    (latency_start, [{**early_action, "start": None}]),
+):
+    unreadable = fa.evaluate(example, TraceView({
+        "start": start, "spans": [model_call, *actions],
+    }))
+    check("first_action_latency: untimed action is not a latency verdict",
+          not unreadable.passed and unreadable.confidence == 0.0,
+          str(unreadable.to_dict()))
+
+no_actions = fa.evaluate(example, TraceView({"start": latency_start, "spans": [model_call]}))
+check("first_action_latency: model-only trace still has a no-action verdict",
+      not no_actions.passed and no_actions.confidence == 0.8
+      and no_actions.evidence == ["no tool/subagent action after 1 model call(s)"])
+
 with patch.dict("os.environ", {"AGENTTRACE_JUDGE_BASE_URL": "", "AGENTTRACE_JUDGE_MODEL": ""}):
     judge = get_evaluator("judge:task_completion")
 sj = judge.evaluate(example, view_a)

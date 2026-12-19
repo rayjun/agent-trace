@@ -185,18 +185,27 @@ class FirstActionLatency:
 
     evaluator_id = "traj:first_action_latency"
     kind = _KIND
-    version = "1"
+    version = "2"
     description = "ms from trace start to first tool/subagent span"
 
     def __init__(self, config: dict | None = None) -> None:
         self.warn_ms = int((config or {}).get("warn_ms", 60_000))
 
     def evaluate(self, example: Example, trace: TraceView) -> Score:
-        from core.storage.sqlite_store import _duration_ms
-        start = trace.trace.get("start")
-        actions = [s for s in trace.spans
-                   if s.get("kind") in ("tool", "agent") and s.get("start")]
-        if not actions:
+        from core.query import _instant_us
+
+        earliest: tuple[int, dict[str, Any]] | None = None
+        for action in trace.spans:
+            if action.get("kind") not in ("tool", "agent"):
+                continue
+            action_start = _instant_us(action.get("start"))
+            if action_start is None:
+                return Score(self.evaluator_id, self.kind, 0.0, False,
+                             [f"action {action['span_id']} start missing or invalid — "
+                              "first action unknown"], confidence=0.0)
+            if earliest is None or action_start < earliest[0]:
+                earliest = (action_start, action)
+        if earliest is None:
             # A trace where nothing was attempted at all is absent data, not a
             # negative verdict; a trace that talked but never acted is a real
             # (and important) negative.
@@ -207,11 +216,15 @@ class FirstActionLatency:
             return Score(self.evaluator_id, self.kind, 0.0, False,
                          [f"no tool/subagent action after {len(trace.llm_spans)} "
                           "model call(s)"], confidence=0.8)
-        first = min(actions, key=lambda s: s["start"])
-        latency = _duration_ms(start, first["start"])
+        start = _instant_us(trace.trace.get("start"))
+        if start is None:
+            return Score(self.evaluator_id, self.kind, 0.0, False,
+                         ["trace start missing or invalid — latency unknown"], confidence=0.0)
+        first_start, first = earliest
+        latency = max(0, (first_start - start) // 1000)
         evidence = [f"first action {first['span_id']} "
                     f"({first.get('name')}) after {latency}ms"]
-        ok = latency is not None and latency <= self.warn_ms
+        ok = latency <= self.warn_ms
         return Score(self.evaluator_id, self.kind, 1.0 if ok else 0.5, ok,
                      evidence, confidence=0.7)
 
