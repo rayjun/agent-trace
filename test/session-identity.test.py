@@ -325,6 +325,32 @@ class SessionIdentity(unittest.TestCase):
                     self.assertEqual(http["total"], len(timestamps))
         self.assertEqual(query.list_sessions(self.store, since="2026-11-12T00:00:00.000001Z")["total"], 0)
 
+    def test_session_pagination_orders_last_activity_by_instant(self):
+        rows = [
+            ("same", "b", "2026-11-12T01:00:02.1+01:00"),
+            ("same", "a", "2026-11-12T00:00:02.100000Z"),
+            ("newest", "a", "2026-11-11T19:00:03-05:00"),
+            ("older", "a", "2026-11-12T08:00:02.099999+08:00"),
+            ("unknown", "a", "invalid"),
+        ]
+        for sid, agent, ts in rows:
+            self.session(sid, agent, ts=ts)
+
+        actual = []
+        for offset in (0, 2, 4):
+            status, page = self.get("/api/sessions?" + urlencode({"limit": 2, "offset": offset}))
+            self.assertEqual(status, 200)
+            self.assertEqual(page["total"], len(rows))
+            self.assertEqual(page["has_more"], offset < 4)
+            actual.extend((r["session_id"], r["adapter_id"], r["last_ts"]) for r in page["sessions"])
+        self.assertEqual(actual, [rows[2], rows[1], rows[0], rows[3], rows[4]])
+
+        status, page = self.get("/api/sessions?" + urlencode({"since": rows[1][2]}))
+        self.assertEqual(status, 200)
+        self.assertEqual(page["total"], 3)
+        self.assertEqual([(r["session_id"], r["adapter_id"]) for r in page["sessions"]],
+                         [("newest", "a"), ("same", "a"), ("same", "b")])
+
     def test_trace_since_uses_earliest_instant_across_span_offsets(self):
         earliest = "2026-11-12T01:00:00+01:00"
         later = "2026-11-11T19:00:01-05:00"

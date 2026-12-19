@@ -491,7 +491,7 @@ def list_sessions(store: TraceStore, *, limit: int = 100, offset: int = 0,
     if since is not None:
         where.append("trace_instant_us(s.last_ts) >= ?")
         params.append(_since_instant(since))
-        _register_instant_us(store)
+    _register_instant_us(store)
     clause = " WHERE " + " AND ".join(where) if where else ""
     total_row = store.one("SELECT COUNT(*) AS n FROM sessions s" + clause,
                           tuple(params))
@@ -505,7 +505,7 @@ def list_sessions(store: TraceStore, *, limit: int = 100, offset: int = 0,
         " (SELECT SUM(sp.output_tokens) FROM spans sp"
         "   WHERE sp.session_id = s.session_id AND sp.adapter_id = s.adapter_id) AS output_tokens"
         " FROM sessions s" + clause +
-        " ORDER BY last_ts DESC, s.session_id, s.adapter_id LIMIT ? OFFSET ?",
+        " ORDER BY trace_instant_us(s.last_ts) DESC, s.session_id, s.adapter_id LIMIT ? OFFSET ?",
         tuple(params) + (limit, offset))
     return {"total": total, "limit": limit, "offset": offset,
             "has_more": offset + len(rows) < total, "sessions": [
