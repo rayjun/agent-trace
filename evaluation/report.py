@@ -153,7 +153,7 @@ def report(store: TraceStore, *, limit: int = 200, agent: str | None = None,
             durations.append(duration)
         for span in trace["spans"]:
             touched = (span.get("attributes") or {}).get("file")
-            if touched:
+            if isinstance(touched, str) and touched:
                 files_touched[touched] = files_touched.get(touched, 0) + 1
         runs = view.test_runs()
         test_runs += len(runs)

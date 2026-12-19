@@ -374,6 +374,32 @@ def check_report_namespaces() -> None:
 check_report_namespaces()
 
 
+def check_report_file_attributes() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        report_store = TraceStore(Path(tmp) / "report.db")
+        try:
+            files = ("src/demo.py", ["src/other.py"], {"path": "src/other.py"},
+                     7, None, "", "src/demo.py")
+            for i, file in enumerate(files):
+                ts = TS % i
+                assert report_store.ingest({
+                    "v": 2, "type": "span_end", "event_id": f"file-event-{i}",
+                    "ts": ts, "observed_at": ts, "adapter_id": "hermes",
+                    "session_id": "demo", "trace_id": "file-trace", "span_id": f"tool-{i}",
+                    "span": {"kind": "tool", "name": "read", "status": "ok",
+                             "attributes": {"file": file}},
+                })
+            result = report(report_store)
+            check("report counts only non-empty string file attributes",
+                  result["traces"] == 1 and result["files_touched"] == {"src/demo.py": 2}
+                  and "    2x  src/demo.py" in render(result), str(result["files_touched"]))
+        finally:
+            report_store.close()
+
+
+check_report_file_attributes()
+
+
 def check_report_zero_duration() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         report_store = TraceStore(Path(tmp) / "report.db")
