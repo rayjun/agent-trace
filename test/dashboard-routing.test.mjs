@@ -803,6 +803,30 @@ test("the waterfall keeps normal trees ordered and shows every span in a parent 
   assert.match(ui.els["span-detail"].innerHTML, /<h2>.*first/);
 });
 
+test("the waterfall orders roots and siblings by timestamp, including sub-millisecond starts", async () => {
+  const ui = traceFixture("#/trace/shared");
+  const span = (id, parent_span_id, start, end = start) => ({
+    ...ui.makeSpan(id, ""), parent_span_id, start, end,
+  });
+  ui.snapshot.spans = [
+    span("later-root", null, "2026-11-27T00:05:00Z"),
+    span("unknown-root", null, null),
+    span("later-child", "earlier-root", "2026-11-27T00:01:00.000200Z"),
+    span("equal-child", "earlier-root", "2026-11-27T01:01:00.0002+01:00"),
+    span("earlier-root", null, "2026-11-27T01:00:00+01:00"),
+    span("earlier-child", "earlier-root", "2026-11-27T01:01:00.0001+01:00"),
+    span("end-only", "earlier-root", null, "2026-11-27T00:02:00Z"),
+    span("invalid-child", "earlier-root", "not-a-timestamp"),
+  ];
+  await ui.router();
+  const html = ui.els.app.innerHTML;
+  assert.deepEqual(waterfallRows(html), [
+    ["earlier-root", 0], ["earlier-child", 16], ["later-child", 16], ["equal-child", 16],
+    ["end-only", 16], ["invalid-child", 16], ["later-root", 0], ["unknown-root", 0],
+  ]);
+  assert.match(html, /wf-row selected" data-span="earlier-root"/);
+});
+
 test("waterfall bars use both time boundaries and keep endpoint spans on the track", async () => {
   const ui = traceFixture("#/trace/shared");
   const at = seconds => `2026-11-27T00:00:${seconds}Z`;

@@ -312,13 +312,24 @@ async function renderTraces() {
 /* trace detail: execution tree + waterfall + span detail              */
 /* ------------------------------------------------------------------ */
 
+function waterfallTime(value) {
+  if (typeof value !== "string") return null;
+  const match = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?(Z|[+-]\d{2}:\d{2}))?$/i.exec(value);
+  if (!match) return null;
+  const [, day, clock = "00:00:00", fraction = "", zone = "Z"] = match;
+  const whole = Date.parse(`${day}T${clock}${zone.toUpperCase()}`);
+  return Number.isFinite(whole) ? [whole, Number(fraction.padEnd(6, "0"))] : null;
+}
+
 function buildRows(spans) {
   /* Flatten the tree depth-first for rendering; tolerate forests (orphan
      parents render as roots — better than dropping the span). */
   const byId = new Map(spans.map(s => [s.span_id, s]));
   const children = new Map();
   const roots = [];
+  const times = new Map();
   for (const s of spans) {
+    times.set(s, waterfallTime(s.start) ?? waterfallTime(s.end));
     const p = s.parent_span_id;
     if (p && byId.has(p) && p !== s.span_id) {
       if (!children.has(p)) children.set(p, []);
@@ -329,7 +340,11 @@ function buildRows(spans) {
   }
   const rows = [];
   const visited = new Set();
-  const byStart = (a, b) => (a.start || "").localeCompare(b.start || "");
+  const byStart = (a, b) => {
+    const x = times.get(a), y = times.get(b);
+    if (!x || !y) return Number(!x) - Number(!y);
+    return x[0] - y[0] || x[1] - y[1];
+  };
   const walk = root => {
     const stack = [{ span: root, depth: 0 }];
     while (stack.length) {
