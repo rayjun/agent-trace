@@ -174,6 +174,36 @@ test("session detail only shows work shares for measured, trusted turns", async 
   assert.deepEqual(await readShares(), [["—"], ["—"]]);
 });
 
+test("session wall strip preserves sub-millisecond gaps and skips untimed turns", async () => {
+  const start = "2026-01-01T01:00:00.0001+01:00";
+  const end = "2026-01-01T00:00:00.000900Z";
+  const detail = {
+    session_id: "demo", adapter_id: "pi", work_ms: 0, wall_ms: 0, tokens: {},
+    start, end, turn_count: 4,
+    turns: [
+      ["first", start, "2026-01-01T00:00:00.0003Z"],
+      ["later", "2026-01-01T00:00:00.0005Z", "2026-01-01T00:00:00.0007Z"],
+      ["endpoint", null, end],
+      ["untimed", "not-a-timestamp", null],
+    ].map(([trace_id, start, end]) => ({
+      trace_id, start, end, status: "ok", kinds: [], spans: 0, tokens: {},
+    })),
+  };
+  const ui = load("#/session/demo", { request: () => detail });
+  const bars = () => [...ui.els.app.innerHTML.matchAll(
+    /class="wall-block [^"]*"\s+style="left:([^;]+)%;width:([^"]+)%"/g,
+  )].map(([, left, width]) => [left, width]);
+  await ui.router();
+  assert.deepEqual(bars(), [["0.000", "25.000"], ["50.000", "25.000"], ["99.850", "0.150"]]);
+  assert.match(ui.els.app.innerHTML, /data-trace="untimed"/);
+
+  detail.start = end;
+  detail.turns = [detail.turns[2]];
+  detail.turn_count = 1;
+  await ui.router();
+  assert.deepEqual(bars(), [["0.000", "0.150"]]);
+});
+
 // 4. trace / dataset / experiment routes
 for (const [hash, api] of [
   ["#/trace/abc123", "/api/traces/abc123"],

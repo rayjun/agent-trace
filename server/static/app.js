@@ -312,7 +312,7 @@ async function renderTraces() {
 /* trace detail: execution tree + waterfall + span detail              */
 /* ------------------------------------------------------------------ */
 
-function waterfallTime(value) {
+function timelineTime(value) {
   if (typeof value !== "string") return null;
   const match = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?(Z|[+-]\d{2}:\d{2}))?$/i.exec(value);
   if (!match) return null;
@@ -329,7 +329,7 @@ function buildRows(spans) {
   const roots = [];
   const times = new Map();
   for (const s of spans) {
-    times.set(s, waterfallTime(s.start) ?? waterfallTime(s.end));
+    times.set(s, timelineTime(s.start) ?? timelineTime(s.end));
     const p = s.parent_span_id;
     if (p && byId.has(p) && p !== s.span_id) {
       if (!children.has(p)) children.set(p, []);
@@ -603,7 +603,11 @@ async function renderSessionDetail(id) {
   const max = Math.max(1, ...d.turns.map(t => t.duration_ms || 0));
   const workShare = t => !t.interrupted && t.duration_ms != null && d.work_ms > 0
     ? `${((t.duration_ms / d.work_ms) * 100).toFixed(1)}%` : "—";
-  const wall = Math.max(1, d.wall_ms || 1);
+  const wallStart = timelineTime(d.start), wallEnd = timelineTime(d.end);
+  const deltaUs = (a, b) => (a[0] - b[0]) * 1000 + (a[1] - b[1]);
+  const wallUs = wallStart && wallEnd ? deltaUs(wallEnd, wallStart) : 0;
+  const wallPct = time => wallUs > 0
+    ? Math.min(100, Math.max(0, deltaUs(time, wallStart) / wallUs * 100)) : 0;
 
   // Two different numbers, deliberately shown apart: what the agent spent, and
   // how long the conversation was open. A reader who conflates them will think
@@ -654,13 +658,16 @@ async function renderSessionDetail(id) {
       time the agent was not working.</p>
       <div class="wall-strip">
         ${d.turns.map((t, i) => {
-          const s0 = Date.parse(d.start), e0 = Date.parse(d.end);
-          const a = Date.parse(t.start || t.end), b = Date.parse(t.end || t.start);
-          const left = Math.max(0, ((a - s0) / wall) * 100);
-          const width = Math.max(0.15, ((b - a) / wall) * 100);
+          const start = timelineTime(t.start), end = timelineTime(t.end);
+          const from = start ?? end, to = end ?? start;
+          if (!wallStart || !wallEnd || !from || !to) return "";
+          const markerWidth = 0.15;
+          const position = wallPct(from);
+          const left = Math.min(100 - markerWidth, position);
+          const width = Math.max(markerWidth, wallPct(to) - position);
           return `<span class="wall-block ${t.errors ? "error" : ""}"
                         style="left:${left.toFixed(3)}%;width:${width.toFixed(3)}%"
-                        title="turn ${i + 1}: ${esc(t.start)} (${fmtDur(t.duration_ms)})"></span>`;
+                        title="turn ${i + 1}: ${esc(start ? t.start : t.end)} (${fmtDur(t.duration_ms)})"></span>`;
         }).join("")}
       </div>
       <div class="note mono">${esc(d.start)} → ${esc(d.end)}</div>
