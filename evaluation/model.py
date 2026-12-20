@@ -56,7 +56,9 @@ _TEST_CMD_RE = re.compile(
     r"vitest|jest|make test|tox|nosetests|rspec|mix test)\b")
 
 #: What "the tests passed" looks like in tool output, and what it doesn't.
-_PASS_RE = re.compile(r"(\b\d+ passed\b|\b0 failed\b|\bOK\b|\bPASS\b|"
+_ZERO_RESULT_RE = re.compile(r"\b0+[ \t]+(?:tests?[ \t]+)?(?:passed|failed|errors?)\b",
+                             re.IGNORECASE)
+_PASS_RE = re.compile(r"(\b[1-9]\d* passed\b|\bOK\b|\bPASS\b|"
                       r"All tests passed|tests? passed)", re.IGNORECASE)
 _FAIL_RE = re.compile(r"(\b[1-9]\d* failed\b|\bFAILED\b|\bFAIL:|"
                       r"tests? failed|ERRORS?\b)", re.IGNORECASE)
@@ -125,9 +127,10 @@ class TraceView:
     def test_run_passed(self, span: dict[str, Any]) -> bool | None:
         """Three-valued: True/False when the signal is clear, else None."""
         text = self.tool_result_text(span)
-        if span.get("status") == "error" or _FAIL_RE.search(text):
+        signals = _ZERO_RESULT_RE.sub(" ", text)
+        if span.get("status") == "error" or _FAIL_RE.search(signals):
             return False
-        if _PASS_RE.search(text) or (
+        if _PASS_RE.search(signals) or (
                 span.get("status") == "ok" and not text):
             # ok-with-no-output: the command exited 0, which for most test
             # runners IS the pass signal — but with output absent we can't

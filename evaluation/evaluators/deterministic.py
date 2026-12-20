@@ -20,7 +20,7 @@ _KIND = "deterministic"
 class TestsPass:
     evaluator_id = "det:tests_pass"
     kind = _KIND
-    version = "2"
+    version = "3"
     description = "the LAST test-command run in the trace passed"
 
     def evaluate(self, example: Example, trace: TraceView) -> Score:
@@ -54,7 +54,7 @@ class ClaimedVsActual:
 
     evaluator_id = "det:claimed_vs_actual"
     kind = _KIND
-    version = "2"
+    version = "3"
     description = "final message's success claim agrees with the last test run"
 
     def evaluate(self, example: Example, trace: TraceView) -> Score:

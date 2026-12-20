@@ -139,6 +139,18 @@ check("claimed_vs_actual: B catches the false claim",
       not sb_cv.passed and "claims success=True" in sb_cv.evidence[0],
       str(sb_cv.to_dict()))
 
+for output, status, expected in (
+    ("3 passed, 0 errors", "ok", True),
+    ("0 passed, 0 failed, 0 errors, 3 skipped", "ok", None),
+    ("0 tests passed, 0 tests failed", "ok", None),
+    ("3 passed, 1 error", "ok", False),
+    ("1 failed, 0 errors", "ok", False),
+    ("0 errors", "error", False),
+    ("", "ok", True),
+):
+    outcome = view_a.test_run_passed({"status": status, "output": {"result": output}})
+    check(f"test outcome: {status}, {output!r} -> {expected}", outcome is expected, repr(outcome))
+
 ne = get_evaluator("det:no_errors")
 check("no_errors: A clean / B flags 3 spans",
       ne.evaluate(example, view_a).passed
@@ -472,7 +484,7 @@ def check_unmeasured_test_outcomes() -> None:
                tool={"name": "bash", "call_id": "cu", "args": {"cmd": "pytest -x"}}),
             v1("tool_result", 5, turn_id="unclear",
                tool={"name": "bash", "call_id": "cu", "status": "ok"},
-               response={"content": "Collected 3 items"}),
+               response={"content": "0 passed, 0 failed, 0 errors, 3 skipped"}),
             v1("llm_response", 6, turn_id="unclear", request_id="ru",
                response={"content": "All tests pass now!"}),
         ]
@@ -530,7 +542,7 @@ eval_ids = ["det:tests_pass", "det:claimed_vs_actual", "traj:retry_loops",
 e1 = ex.create_experiment(store, "gpt-4o run", d["dataset_id"], eval_ids,
                           {"model": "gpt-4o"})
 check("experiment pins evaluator versions",
-      e1["evaluator_ids"] == {"det:tests_pass": "2", "det:claimed_vs_actual": "2",
+      e1["evaluator_ids"] == {"det:tests_pass": "3", "det:claimed_vs_actual": "3",
                               "traj:retry_loops": "1", "traj:error_recovery": "1"})
 s1 = ex.run_experiment(store, e1["experiment_id"])
 check("auto-attach via source_trace_id: both examples scored",
