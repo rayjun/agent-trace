@@ -804,6 +804,14 @@ function renderFormPage(html, ...ids) {
   }
 }
 
+async function postFromView(isCurrent, path, body) {
+  try {
+    return await post(path, body);
+  } catch (err) {
+    if (isCurrent()) alert(String(err));
+  }
+}
+
 function clearSubmittedFields(fields) {
   const live = fields.map(([id]) => document.getElementById(id));
   if (live.every((field, index) => field && field.value === fields[index][1])) {
@@ -829,10 +837,10 @@ async function renderDatasets() {
     </tbody></table></div>`, "ds-name", "ds-desc");
   document.getElementById("new-ds").addEventListener("submit", async e => {
     e.preventDefault();
-    const d = await post("datasets", {
+    const d = await postFromView(isCurrent, "datasets", {
       name: document.getElementById("ds-name").value,
       description: document.getElementById("ds-desc").value});
-    if (isCurrent()) location.hash = `#/dataset/${d.dataset_id}`;
+    if (d && isCurrent()) location.hash = `#/dataset/${d.dataset_id}`;
   });
   document.querySelectorAll("tr[data-ds]").forEach(row => {
     row.addEventListener("click", () => { location.hash = `#/dataset/${row.dataset.ds}`; });
@@ -869,13 +877,11 @@ async function renderDatasetDetail(id) {
     const fields = ["ft-trace", "ft-expected"].map(field => [field, document.getElementById(field).value]);
     const raw = fields[1][1].trim();
     if (raw) { try { expected = JSON.parse(raw); } catch { alert("expected is not valid JSON"); return; } }
-    try {
-      await post(`datasets/${encodeURIComponent(id)}/from_trace`,
-        {trace_id: fields[0][1].trim(), expected});
-      if (!isCurrent()) return;
-      clearSubmittedFields(fields);
-      await currentRender?.();
-    } catch (err) { if (isCurrent()) alert(String(err)); }
+    const result = await postFromView(isCurrent, `datasets/${encodeURIComponent(id)}/from_trace`,
+      {trace_id: fields[0][1].trim(), expected});
+    if (!result || !isCurrent()) return;
+    clearSubmittedFields(fields);
+    await currentRender?.();
   });
 }
 
@@ -903,14 +909,14 @@ async function renderExperiments() {
   document.getElementById("new-exp").addEventListener("submit", async e => {
     e.preventDefault();
     const model = document.getElementById("ex-model").value.trim();
-    const exp = await post("experiments", {
+    const exp = await postFromView(isCurrent, "experiments", {
       name: document.getElementById("ex-name").value,
       dataset_id: document.getElementById("ex-ds").value,
       evaluator_ids: evaluators.evaluators
         .filter(v => v.kind !== "llm_judge")   // judge is opt-in: it costs a model call
         .map(v => v.evaluator_id),
       agent_config: model ? {model} : {}});
-    if (isCurrent()) location.hash = `#/experiment/${exp.experiment_id}`;
+    if (exp && isCurrent()) location.hash = `#/experiment/${exp.experiment_id}`;
   });
   document.querySelectorAll("tr[data-exp]").forEach(row => {
     row.addEventListener("click", () => { location.hash = `#/experiment/${row.dataset.exp}`; });
@@ -968,14 +974,14 @@ async function renderExperimentDetail(id) {
         ).join("")).join("") || '<p class="dim">run the experiment to see evidence</p>'}
     </div>`, "at-example", "at-trace");
   document.getElementById("run-exp").addEventListener("click", async () => {
-    await post(`experiments/${encodeURIComponent(id)}/run`, {});
-    if (isCurrent()) await currentRender?.();
+    const result = await postFromView(isCurrent, `experiments/${encodeURIComponent(id)}/run`, {});
+    if (result && isCurrent()) await currentRender?.();
   });
   document.getElementById("attach-run").addEventListener("click", async () => {
     const fields = ["at-example", "at-trace"].map(field => [field, document.getElementById(field).value]);
-    await post(`experiments/${encodeURIComponent(id)}/attach`, {
+    const result = await postFromView(isCurrent, `experiments/${encodeURIComponent(id)}/attach`, {
       example_id: fields[0][1].trim(), trace_id: fields[1][1].trim()});
-    if (!isCurrent()) return;
+    if (!result || !isCurrent()) return;
     clearSubmittedFields(fields);
     await currentRender?.();
   });

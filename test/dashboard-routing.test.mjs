@@ -31,6 +31,7 @@ function load(hash, { request, defer = setTimeout, cancel = clearTimeout, queryA
     setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; },
   });
   const calls = [];
+  const alerts = [];
   const document = {
     getElementById: (id) => mk(id),
     querySelectorAll: selector => queryAll(selector),
@@ -75,6 +76,7 @@ function load(hash, { request, defer = setTimeout, cancel = clearTimeout, queryA
     const asked = String(url);
     calls.push(asked);
     const payload = await request?.(asked, options);
+    if (payload instanceof Response) return payload;
     const hit = shapes.find(([re]) => re.test(asked));
     return { ok: true, status: 200,
              json: async () => payload ?? (hit ? hit[1] : {}), text: async () => "" };
@@ -82,10 +84,10 @@ function load(hash, { request, defer = setTimeout, cancel = clearTimeout, queryA
   const body = src.replace(/\n  router\(\);\n  connectSse\(\);/, "\n")
     + "\nreturn { router, connectSse };";
   const { router, connectSse } = new Function(
-    "document", "window", "location", "EventSource", "fetch", "setTimeout", "clearTimeout", body
-  )(document, window, location, EventSource, fetch, defer, cancel);
+    "document", "window", "location", "EventSource", "fetch", "setTimeout", "clearTimeout", "alert", body
+  )(document, window, location, EventSource, fetch, defer, cancel, message => alerts.push(message));
   connectSse();
-  return { router, calls, els, location, stream, document };
+  return { router, calls, els, location, stream, document, alerts };
 }
 
 async function routeFor(hash) {
@@ -684,6 +686,21 @@ for (const [hash, control, event] of [
   ["#/datasets", "new-ds", "submit"],
   ["#/experiments", "new-exp", "submit"],
 ]) {
+  test(`${control} reports a failed POST and keeps the current page`, async () => {
+    const error = '{"error":"synthetic API rejection"}';
+    const ui = liveDashboard((_, options) => {
+      if (options?.method === "POST") return new Response(error, { status: 400 });
+    }, hash);
+    await ui.router();
+    const html = ui.els.app.innerHTML;
+    const callCount = ui.calls.length;
+    await ui.els[control].listeners[event]({ preventDefault() {} });
+    assert.deepEqual(ui.alerts, [`Error: 400 ${error}`]);
+    assert.equal(ui.location.hash, hash);
+    assert.equal(ui.els.app.innerHTML, html);
+    assert.equal(ui.calls.length, callCount + 1);
+  });
+
   test(`${control} completing after navigation leaves the new page alone`, async () => {
     let release;
     const blocked = new Promise(resolve => { release = resolve; });
@@ -701,6 +718,37 @@ for (const [hash, control, event] of [
     assert.match(ui.els.app.innerHTML, /<h1>sessions<\/h1>/);
   });
 }
+
+test("a failed attachment keeps the draft for retry and does not alert a later visit", async () => {
+  let fail;
+  const submissions = [];
+  const ui = liveDashboard((_, options) => {
+    if (options?.method !== "POST") return;
+    submissions.push(JSON.parse(options.body));
+    return new Promise((_, reject) => { fail = reject; });
+  }, "#/experiment/e");
+  await ui.router();
+  ui.els["at-example"].value = "example-a";
+  ui.els["at-trace"].value = "trace-a";
+  const submitted = ui.els["attach-run"].listeners.click();
+  ui.stream.onopen();
+  await ui.tick();
+  fail(new Error("attachment failed"));
+  await submitted;
+  assert.deepEqual(ui.alerts, ["Error: attachment failed"]);
+  assert.equal(ui.els["at-example"].value, "example-a");
+  assert.equal(ui.els["at-trace"].value, "trace-a");
+
+  const retry = ui.els["attach-run"].listeners.click();
+  ui.location.hash = "#/sessions";
+  await ui.router();
+  ui.location.hash = "#/experiment/e";
+  await ui.router();
+  fail(new Error("obsolete attachment failed"));
+  await retry;
+  assert.deepEqual(ui.alerts, ["Error: attachment failed"]);
+  assert.deepEqual(submissions, Array(2).fill({ example_id: "example-a", trace_id: "trace-a" }));
+});
 
 function traceFixture(hash, beforeRead) {
   const controls = (key, values) => values.map(value => {
