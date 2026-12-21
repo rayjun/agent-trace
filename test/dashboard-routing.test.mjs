@@ -857,6 +857,31 @@ test("the waterfall orders roots and siblings by timestamp, including sub-millis
   assert.match(html, /wf-row selected" data-span="earlier-root"/);
 });
 
+function waterfallBars(html) {
+  return Object.fromEntries(html.split('data-span="').slice(1).map(row => [
+    row.split('"')[0], row.match(/--wf-start:([\d.]+)%;--wf-end:([\d.]+)%/)?.slice(1).map(Number),
+  ]));
+}
+
+test("waterfall bars preserve sub-millisecond gaps across a second boundary", async () => {
+  const ui = traceFixture("#/trace/shared");
+  const start = "2026-11-27T01:00:00.9997+01:00";
+  const end = "2026-11-27T00:00:01.0005Z";
+  const span = (id, start, end) => ({ ...ui.makeSpan(id, ""), start, end });
+  Object.assign(ui.snapshot, { start, end, duration_ms: 0, spans: [
+    span("first", start, "2026-11-27T00:00:00.9999Z"),
+    span("second", "2026-11-26T19:00:01.0001-05:00", "2026-11-27T00:00:01.0003Z"),
+    span("end-only", null, end),
+    span("unknown-time", null, "not-a-timestamp"),
+  ] });
+  await ui.router();
+  const html = ui.els.app.innerHTML;
+  assert.deepEqual(waterfallBars(html), {
+    first: [0, 75], second: [50, 25], "end-only": [100, 0], "unknown-time": undefined,
+  });
+  assert.doesNotMatch(html, /NaN%/);
+});
+
 test("waterfall bars use both time boundaries and keep endpoint spans on the track", async () => {
   const ui = traceFixture("#/trace/shared");
   const at = seconds => `2026-11-27T00:00:${seconds}Z`;
@@ -870,10 +895,7 @@ test("waterfall bars use both time boundaries and keep endpoint spans on the tra
   ] });
   await ui.router();
   const html = ui.els.app.innerHTML;
-  const bars = Object.fromEntries(html.split('data-span="').slice(1).map(row => [
-    row.split('"')[0], row.match(/--wf-start:([\d.]+)%;--wf-end:([\d.]+)%/)?.slice(1).map(Number),
-  ]));
-  assert.deepEqual(bars, {
+  assert.deepEqual(waterfallBars(html), {
     normal: [25, 25], open: [50, 50], "end-only": [100, 0], instant: [100, 0],
     "unknown-time": undefined,
   });

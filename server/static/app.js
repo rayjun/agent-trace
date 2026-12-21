@@ -321,15 +321,17 @@ function timelineTime(value) {
   return Number.isFinite(whole) ? [whole, Number(fraction.padEnd(6, "0"))] : null;
 }
 
-function buildRows(spans) {
+function timelineDeltaUs(a, b) {
+  return (a[0] - b[0]) * 1000 + (a[1] - b[1]);
+}
+
+function buildRows(spans, times) {
   /* Flatten the tree depth-first for rendering; tolerate forests (orphan
      parents render as roots — better than dropping the span). */
   const byId = new Map(spans.map(s => [s.span_id, s]));
   const children = new Map();
   const roots = [];
-  const times = new Map();
   for (const s of spans) {
-    times.set(s, timelineTime(s.start) ?? timelineTime(s.end));
     const p = s.parent_span_id;
     if (p && byId.has(p) && p !== s.span_id) {
       if (!children.has(p)) children.set(p, []);
@@ -341,7 +343,7 @@ function buildRows(spans) {
   const rows = [];
   const visited = new Set();
   const byStart = (a, b) => {
-    const x = times.get(a), y = times.get(b);
+    const x = times.get(a).from, y = times.get(b).from;
     if (!x || !y) return Number(!x) - Number(!y);
     return x[0] - y[0] || x[1] - y[1];
   };
@@ -383,7 +385,11 @@ async function renderTraceDetail(traceId, view = {}) {
   for (const key of ["agent", "session", "sessionless"]) if (params.has(key)) namespace.set(key, params.get(key));
   const t = await api(`traces/${encodeURIComponent(traceId)}?${namespace}`);
   if (!isCurrent()) return;
-  const rows = buildRows(t.spans);
+  const times = new Map(t.spans.map(span => {
+    const start = timelineTime(span.start), end = timelineTime(span.end);
+    return [span, { from: start ?? end, to: end ?? start }];
+  }));
+  const rows = buildRows(t.spans, times);
   const spans = new Map(t.spans.map(span => [span.span_id, span]));
   view.span ??= params.get("span") || rows[0]?.span.span_id;
   view.tab ??= "input";
@@ -393,14 +399,14 @@ async function renderTraceDetail(traceId, view = {}) {
       ? `<p class="dim">span ${esc(view.span)} is not in this trace snapshot</p>`
       : `<p class="dim">no spans in this trace snapshot</p>`;
   };
-  const t0 = Date.parse(t.start), t1 = Date.parse(t.end);
-  const total = Math.max(1, t1 - t0);
-  const pct = ts => Math.min(100, Math.max(0, ((ts - t0) / total) * 100));
+  const t0 = timelineTime(t.start), t1 = timelineTime(t.end);
+  const totalUs = t0 && t1 ? Math.max(1, timelineDeltaUs(t1, t0)) : 0;
+  const pct = time => Math.min(100, Math.max(0, timelineDeltaUs(time, t0) / totalUs * 100));
   const bar = span => {
-    const start = Date.parse(span.start), end = Date.parse(span.end);
-    const left = pct(Number.isFinite(start) ? start : end);
-    const right = 100 - Math.max(left, pct(Number.isFinite(end) ? end : start));
-    if (!Number.isFinite(right)) return "";
+    const { from, to } = times.get(span);
+    if (!totalUs || !from || !to) return "";
+    const left = pct(from);
+    const right = 100 - Math.max(left, pct(to));
     return `<div class="wf-bar kind-${esc(span.kind)} ${span.status === "error" ? "error" : ""} ${!span.ended ? "incomplete" : ""}"
                  style="--wf-start:${left.toFixed(2)}%;--wf-end:${right.toFixed(2)}%"></div>`;
   };
@@ -604,10 +610,9 @@ async function renderSessionDetail(id) {
   const workShare = t => !t.interrupted && t.duration_ms != null && d.work_ms > 0
     ? `${((t.duration_ms / d.work_ms) * 100).toFixed(1)}%` : "—";
   const wallStart = timelineTime(d.start), wallEnd = timelineTime(d.end);
-  const deltaUs = (a, b) => (a[0] - b[0]) * 1000 + (a[1] - b[1]);
-  const wallUs = wallStart && wallEnd ? deltaUs(wallEnd, wallStart) : 0;
+  const wallUs = wallStart && wallEnd ? timelineDeltaUs(wallEnd, wallStart) : 0;
   const wallPct = time => wallUs > 0
-    ? Math.min(100, Math.max(0, deltaUs(time, wallStart) / wallUs * 100)) : 0;
+    ? Math.min(100, Math.max(0, timelineDeltaUs(time, wallStart) / wallUs * 100)) : 0;
 
   // Two different numbers, deliberately shown apart: what the agent spent, and
   // how long the conversation was open. A reader who conflates them will think
