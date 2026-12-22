@@ -18,6 +18,11 @@ from core.storage.sqlite_store import TraceStore
 
 BODY_LIMIT = 16000
 CALL_LIMIT = 400
+_TURN_SELECT = (
+    "SELECT trace_id, MIN(COALESCE(trace_instant_us(start_ts),trace_instant_us(end_ts))) AS started"
+    " FROM spans WHERE adapter_id=? AND session_id=?"
+)
+_TURN_ORDER = " GROUP BY trace_id ORDER BY started DESC, trace_id DESC"
 LABELS = {
     "failed": "Checks failed", "passed": "Recorded checks passed",
     "unknown": "Check result unknown", "unverified": "No checks recorded",
@@ -280,11 +285,9 @@ def _session_review(store: TraceStore, session_id: str, *,
         return None
     session = store.one("SELECT * FROM sessions WHERE adapter_id=? AND session_id=?", (adapter, session_id))
     trace_filter = "" if trace_id is None else " AND trace_id=?"
+    query._register_instant_us(store)
     latest = store.one(
-        "SELECT trace_id, MIN(COALESCE(start_ts,end_ts)) AS started,"
-        " MAX(COALESCE(end_ts,start_ts)) AS updated FROM spans"
-        " WHERE adapter_id=? AND session_id=?" + trace_filter
-        + " GROUP BY trace_id ORDER BY started DESC, trace_id DESC LIMIT 1",
+        _TURN_SELECT + trace_filter + _TURN_ORDER + " LIMIT 1",
         (adapter, session_id) if trace_id is None else (adapter, session_id, trace_id))
     result: dict[str, Any] = {
         "adapter_id": adapter, "session_id": session_id,
@@ -398,10 +401,8 @@ def _session_review(store: TraceStore, session_id: str, *,
 def session_history(store: TraceStore, session_id: str, *, agent: str,
                     from_turn: str | None = None, limit: int = 12) -> dict[str, Any]:
     with _snapshot(store):
-        rows = store.query(
-            "SELECT trace_id, MIN(COALESCE(start_ts,end_ts)) AS started FROM spans"
-            " WHERE adapter_id=? AND session_id=? GROUP BY trace_id ORDER BY started DESC, trace_id DESC",
-            (agent, session_id))
+        query._register_instant_us(store)
+        rows = store.query(_TURN_SELECT + _TURN_ORDER, (agent, session_id))
         ids = [row["trace_id"] for row in rows]
         if from_turn is not None:
             if from_turn not in ids:

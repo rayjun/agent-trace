@@ -14,7 +14,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "cli"), str(ROOT / "common")]
-from core.review import BODY_LIMIT, command_of, inbox, is_check, markdown, session_review  # noqa: E402
+from core.review import BODY_LIMIT, command_of, inbox, is_check, markdown, session_history, session_review  # noqa: E402
 from core.schema.model import CanonicalEvent  # noqa: E402
 from core.storage.indexer import Indexer  # noqa: E402
 from core.storage.sqlite_store import TraceStore  # noqa: E402
@@ -102,6 +102,38 @@ class WorkReviewTests(unittest.TestCase):
         page = inbox(self.store, agent="hermes")
         self.assertEqual(page["reviews"][0]["state"], "failed")
         self.assertEqual(page["total"], 1)
+
+    def seed_mixed_turn_times(self):
+        first = self.add(trace="z-old")
+        last = self.add(trace="z-old")
+        newer = self.add(trace="b-new", code=1, output="1 failed")
+        tied = self.add(trace="a-tie")
+        with self.store._conn() as conn:
+            conn.executemany("UPDATE spans SET start_ts=?, end_ts=? WHERE span_id=?", [
+                ("2026-11-19T11:00:00.0001+01:00", None, first),
+                ("2026-11-19T10:00:01.000Z", None, last),
+                (None, "2026-11-19T09:00:00.0002-01:00", newer),
+                ("2026-11-19T10:00:00.000200Z", None, tied),
+            ])
+
+    def test_latest_review_selects_turn_by_first_instant(self):
+        self.seed_mixed_turn_times()
+        review = self.review()
+        self.assertEqual(review["trace_id"], "b-new")
+        self.assertEqual(review["state"], "failed")
+
+    def test_history_orders_turns_by_first_instant_before_limit_and_anchor(self):
+        self.seed_mixed_turn_times()
+        history = session_history(self.store, "work", agent="codex", limit=2)
+        self.assertEqual([turn["trace_id"] for turn in history["turns"]], ["b-new", "a-tie"])
+        self.assertEqual(history["total"], 3)
+        self.assertTrue(history["limited"])
+        history = session_history(self.store, "work", agent="codex")
+        self.assertEqual([turn["trace_id"] for turn in history["turns"]], ["b-new", "a-tie", "z-old"])
+        history = session_history(self.store, "work", agent="codex", from_turn="a-tie")
+        self.assertEqual([turn["trace_id"] for turn in history["turns"]], ["b-new", "a-tie"])
+        self.assertEqual(history["total"], 2)
+        self.assertFalse(history["limited"])
 
     def test_async_process_poll_is_correlated_with_original_check(self):
         self.add(output={"session_id": 91, "output": "starting"}, code=None)
