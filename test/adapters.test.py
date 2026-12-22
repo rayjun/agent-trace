@@ -30,6 +30,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 IMPORTER = ROOT / "codex" / "codex_import.py"
@@ -871,6 +872,56 @@ def test_tail_partial_line():
     check("completed line is delivered afterwards", g5 == [3], f"{g5}")
 
 
+def test_tail_rotation():
+    sys.path.insert(0, str(ROOT / "cli"))
+    import agenttrace_watch as W
+
+    def line(i, note=""):
+        return json.dumps({"v": 1, "ts": "2026-09-27T01:00:00.000Z",
+                           "agent": "hermes", "event": "note", "session_id": "s",
+                           "n": i, "note": note}) + "\n"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        f = d / "active.jsonl"
+        replacement = d / "replacement.tmp"
+        f.write_text(line(0), encoding="utf-8")
+        tailer = W.Tailer([d])
+
+        def poll():
+            return [r["n"] for r in tailer.poll()]
+
+        replacement.write_text(line(1), encoding="utf-8")
+        replacement.replace(f)
+        check("same-size replacement starts at byte zero", poll() == [1])
+        check("same-size replacement is not replayed", poll() == [])
+
+        with f.open("a", encoding="utf-8") as stream:
+            stream.write(line(2))
+        replacement.write_text(line(3, "longer replacement") + line(4), encoding="utf-8")
+        original_open = Path.open
+
+        def rotate_on_open(path, *args, **kwargs):
+            if path == f:
+                replacement.replace(f)
+            return original_open(path, *args, **kwargs)
+
+        with patch.object(Path, "open", rotate_on_open):
+            got = poll()
+        check("replacement between stat and open uses the opened file's cursor", got == [3, 4],
+              repr(got))
+        check("racing replacement is not replayed", poll() == [])
+
+        fresh = line(5)
+        f.write_text(fresh[:30], encoding="utf-8")
+        check("in-place truncation does not emit a partial first line", poll() == [])
+        with f.open("a", encoding="utf-8") as stream:
+            stream.write(fresh[30:] + line(6, "x" * 200))
+        got = poll()
+        check("regrowth resumes at byte zero after a partial first line", got == [5, 6], repr(got))
+        check("regrown file is not replayed", poll() == [])
+
+
 def test_scroll_clamp():
     sys.path.insert(0, str(ROOT / "cli"))
     import agenttrace_watch as W
@@ -945,6 +996,7 @@ if __name__ == "__main__":
     test_decision_lines()
     test_key_decode()
     test_tail_partial_line()
+    test_tail_rotation()
     test_scroll_clamp()
     test_no_terminal_injection()
     print()

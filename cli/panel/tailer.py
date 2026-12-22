@@ -7,7 +7,9 @@ names the CLI and the tests reach for.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+from typing import NamedTuple
 
 from agenttrace import iter_records
 
@@ -15,30 +17,35 @@ from agenttrace import iter_records
 # tailer
 # --------------------------------------------------------------------------
 
+class _Cursor(NamedTuple):
+    identity: tuple[int, int]
+    offset: int
+    size: int
+
+
 class Tailer:
     """Watches trace files for appended lines. Emits (record) for each new one."""
 
     def __init__(self, dirs: list[Path], seed_eof: bool = True):
         self.dirs = dirs
-        self.offsets: dict[Path, int] = {}
-        self.sizes: dict[Path, int] = {}
+        self._cursors: dict[Path, _Cursor] = {}
         for d in dirs:
             for p in sorted(d.rglob("*.jsonl")):
                 self._note(p, seed=seed_eof)
 
     def _note(self, p: Path, seed: bool = False):
+        if p in self._cursors:
+            return
         try:
             st = p.stat()
         except OSError:
             return
-        if p not in self.offsets:
-            # Files that appear while we are watching are read from byte 0,
-            # otherwise the records written to them before we noticed would be
-            # silently skipped. Only files present at startup are seeded to
-            # EOF, so watch does not replay all of history on launch.
-            start = st.st_size if seed else 0
-            self.offsets[p] = start
-            self.sizes[p] = start
+        # Files that appear while we are watching are read from byte 0,
+        # otherwise the records written to them before we noticed would be
+        # silently skipped. Only files present at startup are seeded to
+        # EOF, so watch does not replay all of history on launch.
+        start = st.st_size if seed else 0
+        self._cursors[p] = _Cursor((st.st_dev, st.st_ino), start, start)
 
     def new_files(self) -> None:
         for d in self.dirs:
@@ -48,19 +55,18 @@ class Tailer:
     def poll(self) -> list[dict]:
         self.new_files()
         recs = []
-        for p, off in list(self.offsets.items()):
+        for p, cursor in self._cursors.items():
             try:
                 st = p.stat()
-            except OSError:
-                continue
-            if st.st_size < self.sizes.get(p, 0):
-                # truncated / rotated: restart from zero
-                off = 0
-            if st.st_size == self.sizes.get(p, st.st_size) and st.st_size == off:
-                self.sizes[p] = st.st_size
-                continue
-            try:
+                if ((st.st_dev, st.st_ino) == cursor.identity
+                        and st.st_size == cursor.size == cursor.offset):
+                    continue
                 with p.open("rb") as fh:
+                    st = os.fstat(fh.fileno())
+                    identity = (st.st_dev, st.st_ino)
+                    off = 0
+                    if identity == cursor.identity and st.st_size >= cursor.size:
+                        off = cursor.offset
                     fh.seek(off)
                     data = fh.read()
             except OSError:
@@ -80,8 +86,8 @@ class Tailer:
             # A partial line left behind by a killed writer now waits instead
             # of corrupting what arrives after it.
             cut = data.rfind(b"\n")
+            self._cursors[p] = _Cursor(identity, off + cut + 1, off + len(data))
             if cut < 0:
-                self.sizes[p] = st.st_size
                 continue
             for raw in data[:cut + 1].split(b"\n"):
                 if not raw.strip():
@@ -92,8 +98,6 @@ class Tailer:
                     continue
                 if isinstance(obj, dict) and obj.get("event"):
                     recs.append(obj)
-            self.offsets[p] = off + cut + 1
-            self.sizes[p] = st.st_size
         return recs
 
 
