@@ -153,10 +153,11 @@ def _check_is_running(store: TraceStore, root: Path, name: str) -> bool:
 def _related_sessions(store: TraceStore, root: Path, *, agent: str | None,
                       limit: int = 12) -> list[dict[str, Any]]:
     prefix = str(root).rstrip(os.sep) + os.sep
+    query._register_instant_us(store)
     return [dict(row) for row in store.query(
         "SELECT adapter_id, session_id, cwd, last_ts FROM sessions"
         " WHERE (cwd=? OR substr(cwd,1,?)=?) AND (? IS NULL OR adapter_id=?)"
-        " ORDER BY last_ts DESC, adapter_id, session_id LIMIT ?",
+        " ORDER BY trace_instant_us(last_ts) DESC, adapter_id, session_id LIMIT ?",
         (str(root), len(prefix), prefix, agent, agent, limit),
     )]
 

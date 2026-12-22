@@ -303,6 +303,27 @@ class RepositoryTests(unittest.TestCase):
             self.assertTrue(self.store.ingest(event))
         self.store.refresh_projections()
 
+    def test_review_lists_and_selects_sessions_by_activity_instant(self):
+        newest = "2026-11-19T19:00:00.000002-05:00"
+        rows = [(f"older-{n:02}", f"turn-{n:02}", "2026-11-20T01:00:00+01:00") for n in range(11)]
+        rows.extend([
+            ("tie-b", "turn-b", "2026-11-20T00:00:00.000001Z"),
+            ("tie-a", "turn-a", "2026-11-19T19:00:00.000001-05:00"),
+            ("newest", "latest-turn", newest),
+        ])
+        for sid, trace, _ in rows:
+            self._turn(sid, trace, 0)
+        with self.store._conn() as conn:
+            conn.executemany("UPDATE sessions SET last_ts=? WHERE adapter_id='codex' AND session_id=?",
+                             [(stamp, sid) for sid, _, stamp in rows])
+
+        review = repository_review(self.store, self.root)
+        self.assertEqual([row["session_id"] for row in review["sessions"]],
+                         ["newest", "tie-a", "tie-b", *(f"older-{n:02}" for n in range(9))])
+        self.assertEqual(review["selected"]["session_id"], "newest")
+        self.assertEqual(review["selected"]["last_ts"], newest)
+        self.assertEqual([turn["trace_id"] for turn in review["history"]["turns"]], ["latest-turn"])
+
     def test_history_scope_and_recorded_checks_survive_followup_turns(self):
         self._turn("same", "old", 0)
         self._turn("same", "start", 1)
