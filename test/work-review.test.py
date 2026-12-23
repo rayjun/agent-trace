@@ -147,6 +147,41 @@ class WorkReviewTests(unittest.TestCase):
         self.assertEqual(review["checks"][0]["span_id"], sid)
         self.assertEqual(review["checks"][0]["command"], "pytest -q")
 
+    def test_review_correlates_async_check_in_timestamp_order(self):
+        launch = self.add(output={"session_id": 91, "output": "starting"}, code=None)
+        poll = self.add(name="write_stdin", cmd=91,
+                        output={"exit_code": 1, "output": "assertion failed"}, code=None)
+        with self.store._conn() as conn:
+            conn.executemany("UPDATE spans SET start_ts=?, end_ts=? WHERE span_id=?", [
+                ("2026-11-19T11:00:00.000100+01:00", "2026-11-19T10:00:00.000150Z", launch),
+                (None, "2026-11-19T09:00:00.000200-01:00", poll),
+            ])
+        review = self.review()
+        self.assertEqual(review["state"], "failed")
+        self.assertEqual([(c["span_id"], c["command"]) for c in review["checks"]], [(poll, "pytest -q")])
+
+    def test_review_orders_tool_calls_before_cutoff_and_keeps_row_order_for_ties(self):
+        initial = self.add(code=1, output="1 failed")
+        rerun = self.add()
+        later = self.add(code=1, output="1 failed")
+        with self.store._conn() as conn:
+            conn.executemany("UPDATE spans SET start_ts=NULL, end_ts=? WHERE span_id=?", [
+                ("2026-11-19T11:00:00.0001+01:00", initial),
+                ("2026-11-19T10:00:00.000100Z", rerun),
+                ("2026-11-19T09:00:00.0002-01:00", later),
+            ])
+        with patch("core.review.CALL_LIMIT", 1):
+            self.assertEqual(self.review()["checks"][0]["span_id"], initial)
+        with patch("core.review.CALL_LIMIT", 2):
+            review = self.review()
+        self.assertTrue(review["limited"])
+        self.assertEqual(review["state"], "unknown")
+        self.assertEqual([(c["span_id"], c["state"]) for c in review["checks"]], [(rerun, "passed")])
+        review = self.review()
+        self.assertFalse(review["limited"])
+        self.assertEqual(review["state"], "failed")
+        self.assertEqual(review["checks"][0]["span_id"], later)
+
     def test_exec_wrapper_poll_and_nested_stdout_do_not_fake_a_running_process(self):
         self.add(output={"session_id": 91, "output": "starting"}, code=None)
         event = CanonicalEvent(type="span_end", adapter_id="codex", session_id="work", trace_id="turn",

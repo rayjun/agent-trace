@@ -309,7 +309,7 @@ def _session_review(store: TraceStore, session_id: str, *,
         " substr(error_json,1,2000) AS error, substr(attributes_json,1,?) AS attributes,"
         " length(input_json)>? OR length(output_json)>? OR length(attributes_json)>? AS clipped"
         " FROM spans WHERE adapter_id=? AND session_id=? AND trace_id=? AND synthetic=0"
-        " AND kind='tool' ORDER BY COALESCE(start_ts,end_ts), rowid LIMIT ?",
+        " AND kind='tool' ORDER BY COALESCE(trace_instant_us(start_ts),trace_instant_us(end_ts)), rowid LIMIT ?",
         (BODY_LIMIT, BODY_LIMIT, BODY_LIMIT, BODY_LIMIT, BODY_LIMIT, BODY_LIMIT, *params, CALL_LIMIT + 1))
     result["limited"] = len(rows) > CALL_LIMIT or any(r["clipped"] for r in rows)
     rows = rows[:CALL_LIMIT]
