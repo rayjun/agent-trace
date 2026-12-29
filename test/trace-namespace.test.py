@@ -126,6 +126,26 @@ class NamespaceTests(unittest.TestCase):
         self.assertEqual(self.get(path + '?sessionless=1')[0], 409)
         self.assertEqual(self.get(path + '?agent=a&sessionless=1&session=')[0], 404)
 
+    def test_trace_details_order_spans_by_instant(self):
+        times = [
+            ('untimed', None, None),
+            ('later', '2026-11-12T00:00:00.0002Z', None),
+            ('first', '2026-11-12T01:00:00.0001+01:00', '2026-11-12T00:00:01.000Z'),
+            ('tied', '2026-11-12T00:00:00.000100Z', None),
+            ('end-only', None, '2026-11-11T23:00:00.000150-01:00'),
+        ]
+        for span_id, start, end in times:
+            self.span(session=None, span=span_id, start_ts=start, end_ts=end)
+        for mode in ('summary=0', 'summary=1'):
+            with self.subTest(mode=mode):
+                status, trace = self.get('/api/traces/a?sessionless=1&' + mode)
+                self.assertEqual(status, 200)
+                spans = trace['spans']
+                self.assertEqual([s['span_id'] for s in spans],
+                                 ['first', 'tied', 'end-only', 'later', 'untimed'])
+                self.assertEqual({s['span_id']: (s['start'], s['end']) for s in spans},
+                                 {sid: (start, end) for sid, start, end in times})
+
     def test_trace_adapter_choices_are_independent_of_filters_and_page(self):
         self.span(agent='b')
         self.span(agent='a', span='first')

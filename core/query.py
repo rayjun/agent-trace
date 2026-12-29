@@ -277,21 +277,17 @@ def get_trace(store: TraceStore, trace_id: str, *,
         return None
     adapter, session_id = context
     params = (trace_id, adapter, session_id)
-    if summary:
-        rows = store.query(
-            f"SELECT {_SPAN_METADATA} FROM spans WHERE trace_id = ?"
-            " AND adapter_id = ? AND session_id IS ?"
-            " ORDER BY COALESCE(start_ts, end_ts), rowid", params)
-        if not rows:
-            return None
-        return {"trace_id": trace_id, "session_id": session_id, "adapter_id": adapter,
-                "spans": [_row_to_span_metadata(r) for r in rows]}
+    _register_instant_us(store)
+    columns = _SPAN_METADATA if summary else "*"
     rows = store.query(
-        "SELECT * FROM spans WHERE trace_id = ?"
-        " AND adapter_id = ? AND session_id IS ?"
-        " ORDER BY COALESCE(start_ts, end_ts), rowid", params)
+        f"SELECT {columns}, COALESCE(trace_instant_us(start_ts), trace_instant_us(end_ts)) AS span_instant"
+        " FROM spans WHERE trace_id = ? AND adapter_id = ? AND session_id IS ?"
+        " ORDER BY span_instant IS NULL, span_instant, rowid", params)
     if not rows:
         return None
+    if summary:
+        return {"trace_id": trace_id, "session_id": session_id, "adapter_id": adapter,
+                "spans": [_row_to_span_metadata(r) for r in rows]}
     spans = [_row_to_span(r) for r in rows]
     events = [
         {
@@ -320,7 +316,6 @@ def get_trace(store: TraceStore, trace_id: str, *,
     # genuine long call has nothing else starting inside it.
     starts: list[int] = []
     if session_id is not None:
-        _register_instant_us(store)
         starts = [r["start_us"] for r in store.query(
             _OTHER_TRACE_STARTS + " ORDER BY start_us", (session_id, adapter, trace_id))]
 
