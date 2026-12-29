@@ -340,7 +340,7 @@ def get_trace(store: TraceStore, trace_id: str, *,
     errors = sum(1 for s in spans
                  if s["status"] in ("error", "interrupted", "cancelled")
                  and not s["synthetic"])
-    unclosed = sum(1 for s in spans if not s["ended"])
+    unclosed = sum(1 for s in spans if not s["ended"] and not s["synthetic"])
     # Summing with `or 0` per span turns "no adapter captured usage" into a
     # confident 0, which downstream turns into a token budget that passes and
     # a cost of zero. Report None when NO span has any token figure.

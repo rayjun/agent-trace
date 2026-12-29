@@ -167,6 +167,33 @@ class NamespaceTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertNotIn('available_adapters', data)
 
+    def test_trace_status_counts_only_observed_spans_in_list_and_detail(self):
+        cases = (
+            ('closed', 'ok', 1, 'ok', 0),
+            ('open', 'running', 0, 'incomplete', 1),
+            ('failed', 'error', 1, 'error', 0),
+        )
+        for trace_id, status, ended, _, _ in cases:
+            self.span(trace=trace_id, span=trace_id, kind='task', synthetic=1,
+                      status='running', ended=0, end_ts=None)
+            self.span(trace=trace_id, parent_span_id=trace_id, status=status,
+                      ended=ended, end_ts=END if ended else None)
+        self.store.refresh_projections()
+        code, listing = self.get('/api/traces')
+        self.assertEqual(code, 200)
+        listed = {trace['trace_id']: (trace['status'], trace['unclosed'])
+                  for trace in listing['traces']}
+        self.assertEqual(listed, {trace_id: (expected, unclosed)
+                                  for trace_id, _, _, expected, unclosed in cases})
+        for trace_id, _, _, expected, _ in cases:
+            with self.subTest(trace=trace_id):
+                code, detail = self.get('/api/traces/' + trace_id)
+                self.assertEqual(code, 200)
+                self.assertEqual(detail['status'], expected)
+                root = next(span for span in detail['spans'] if span['span_id'] == trace_id)
+                self.assertTrue(root['synthetic'])
+                self.assertFalse(root['ended'])
+
     def test_metadata_payload_workspace_duration_scoping(self):
         self.span()
         self.span(agent='b', span='foreign')
