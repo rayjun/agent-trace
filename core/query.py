@@ -615,6 +615,7 @@ def session_detail(store: TraceStore, session_id: str, *,
     first_us: int | None = None
     last_us: int | None = None
     turns: list[dict[str, Any]] = []
+    _register_instant_us(store)
     for row, begin, finish in timeline:
         start, end = row["start_ts"], row["end_ts"]
         lower, upper = begin, finish
@@ -629,10 +630,11 @@ def session_detail(store: TraceStore, session_id: str, *,
         trace_id = row["trace_id"]
         children = store.query(
             "SELECT kind, name, status, duration_ms, model,"
-            "       input_tokens, output_tokens, cache_read_tokens"
+            "       input_tokens, output_tokens, cache_read_tokens,"
+            "       COALESCE(trace_instant_us(start_ts), trace_instant_us(end_ts)) AS child_start"
             " FROM spans WHERE trace_id = ? AND span_id != ?"
             " AND session_id = ? AND adapter_id = ?"
-            " ORDER BY COALESCE(start_ts, end_ts)",
+            " ORDER BY child_start IS NULL, child_start, rowid",
             (trace_id, row["span_id"], session_id, adapter))
         kinds = sorted({c["kind"] for c in children})
         errors = sum(1 for c in children

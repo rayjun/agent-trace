@@ -967,18 +967,32 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_responsive_split_and_single_column_navigation(self):
         async with running(size=(176, 27)) as (app, pilot, backend):
-            for size in ((176, 27), (110, 28), (76, 24), (60, 20)):
+            async def after_layout(ready):
+                await asyncio.wait_for(app.screen.wait_for_refresh(), timeout=4)
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + 4
+                while not ready() and loop.time() < deadline:
+                    await pilot.pause(.02)
+
+            async def resize(size):
                 await pilot.resize_terminal(*size)
-                await pilot.pause(.1)
-                self.assertEqual(app.screen.has_class("narrow"), size[0] < 85)
+                narrow = size[0] < 85
+                await after_layout(lambda: app.screen.size == size and app.screen.has_class("narrow") == narrow)
+                self.assertEqual(app.size, size)
+                self.assertEqual(app.screen.size, size)
+                self.assertEqual(app.screen.has_class("narrow"), narrow)
+
+            for size in ((176, 27), (110, 28), (76, 24), (60, 20)):
+                await resize(size)
                 for panel in ("sessions", "traces", "detail"):
                     app.action_panel(panel)
-                    await pilot.pause(.05)
                     widget = app.query_one("#" + panel + "-panel")
+                    await after_layout(lambda widget=widget, width=size[0]:
+                                       widget.display and widget.size.height > 0 and widget.region.right <= width)
                     self.assertTrue(widget.display)
                     self.assertGreater(widget.size.height, 0)
                     self.assertLessEqual(widget.region.right, size[0])
-            await pilot.resize_terminal(176, 27)
+            await resize((176, 27))
             self.assertEqual(app.session_key, ("a", "same"))
 
     async def test_ambiguous_direct_session_requires_a_namespace(self):

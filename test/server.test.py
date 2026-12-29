@@ -28,6 +28,7 @@ _NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from core.schema.model import CanonicalEvent  # noqa: E402
 from core.storage.indexer import Indexer  # noqa: E402
 from core.storage.sqlite_store import TraceStore  # noqa: E402
 from server.main import Handler, make_server  # noqa: E402
@@ -220,6 +221,40 @@ code, body = req("/api/reindex", method="POST",
 check("reindex rebuilds without duplicating",
       code == 200 and body["ok"] is True
       and store.one("SELECT COUNT(*) AS n FROM events")["n"] == 2)
+
+
+def check_session_model_order() -> None:
+    fixture = [
+        ("z-first", "first-model", None, "2026-10-17T11:00:00.0001+01:00"),
+        ("a-tie", "tied-model", "2026-10-17T10:00:00.000100Z", None),
+        ("later", "later-model", "2026-10-17T09:00:00.0002-01:00", None),
+        ("untimed", "untimed-model", None, None),
+        ("no-model", None, "2026-10-17T09:59:59.999Z", None),
+    ]
+    for i, (span_id, model, _, _) in enumerate(fixture):
+        event = CanonicalEvent(
+            type="span_end", adapter_id="hermes", session_id="model-order", trace_id="model-turn",
+            span_id=span_id, parent_span_id="model-turn", ts=f"2026-10-17T10:00:00.{i:03d}Z",
+            span={"kind": "llm", "name": "model call", "status": "ok",
+                  "attributes": {"model": model, "usage": {"input_tokens": 1}}},
+        )
+        assert store.ingest(event.to_dict()), store.invalid
+    store.refresh_projections()
+    with store._conn() as conn:
+        conn.executemany(
+            "UPDATE spans SET start_ts=?, end_ts=? WHERE session_id='model-order' AND span_id=?",
+            [(start, end, span_id) for span_id, _, start, end in fixture],
+        )
+    code, detail = req("/api/sessions/model-order?agent=hermes&token=test-token")
+    check("turn model uses earliest timed model evidence, breaking ties by row order",
+          code == 200 and isinstance(detail, dict)
+          and [turn["model"] for turn in detail["turns"]] == ["first-model"], str(detail))
+    check("session model rollup uses the same attribution",
+          code == 200 and isinstance(detail, dict)
+          and detail["models"] == {"first-model": {"turns": 1, "input": 5}}, str(detail))
+
+
+check_session_model_order()
 
 send_headers = Handler.end_headers
 
