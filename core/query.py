@@ -816,14 +816,17 @@ def list_adapters(store: TraceStore, *,
         coverage_note = ("the index is still building its first pass; coverage "
                          "will be judged once it finishes")
 
-    observed = {
-        r["adapter_id"]: dict(r)
-        for r in store.query(
-            "SELECT adapter_id, COUNT(*) AS spans,"
-            " SUM(ended = 0) AS unclosed,"
-            " MAX(COALESCE(end_ts, start_ts)) AS last_activity"
-            " FROM spans GROUP BY adapter_id")
-    }
+    _register_trace_time_key(store)
+    observed = {}
+    for row in store.query(
+        "SELECT adapter_id, COUNT(*) AS spans, SUM(ended = 0) AS unclosed,"
+        " MAX(trace_time_key(end_ts, start_ts)) AS last_key"
+        " FROM spans GROUP BY adapter_id"
+    ):
+        activity = dict(row)
+        last = activity.pop("last_key")
+        activity["last_activity"] = last[_INSTANT_BYTES:].decode() if last is not None else None
+        observed[row["adapter_id"]] = activity
     files = [
         dict(r) for r in store.query(
             "SELECT path, indexed_bytes, corrupt_lines, last_error, updated_at"

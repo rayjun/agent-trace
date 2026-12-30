@@ -246,6 +246,32 @@ class SessionIdentity(unittest.TestCase):
         self.assertEqual((detail["work_ms"], detail["outside_ms"], detail["turn_p95_ms"]),
                          (1120, 4980, 1120))
 
+    def test_integrations_last_activity_uses_latest_valid_instant_per_adapter(self):
+        latest = "2026-11-11T19:00:00.100001-05:00"
+        for span, start, end in (
+            ("closed", "2026-11-12T00:00:00Z", "2026-11-12T08:00:00.100000+08:00"),
+            ("open", "2026-11-12T00:00:00.100000Z", None),
+            ("valid-start", latest, "invalid-end"),
+            ("untimed", None, None),
+        ):
+            self.span(agent="hermes", span=span, start_ts=start, end_ts=end,
+                      ended=int(span != "open"))
+        pi_end = "2026-11-12T19:00:00.1-05:00"
+        self.span(agent="pi", start_ts=None, end_ts=pi_end)
+        self.span(agent="pi", span="earlier", start_ts="2026-11-13T08:00:00.099999+08:00",
+                  end_ts=None, ended=0)
+        self.span(agent="codex", start_ts="invalid-start", end_ts=None, ended=0)
+
+        status, body = self.get("/api/adapters")
+        self.assertEqual(status, 200)
+        observed = {row["adapter_id"]: row["observed"] for row in body["adapters"]}
+        self.assertEqual(observed["pi"], {
+            "adapter_id": "pi", "spans": 2, "unclosed": 1, "last_activity": pi_end})
+        self.assertEqual(observed["hermes"], {
+            "adapter_id": "hermes", "spans": 4, "unclosed": 1, "last_activity": latest})
+        self.assertEqual(observed["codex"], {
+            "adapter_id": "codex", "spans": 1, "unclosed": 1, "last_activity": None})
+
     def test_session_percentiles_distinguish_missing_and_zero_durations(self):
         self.session()
         for i in range(3):
