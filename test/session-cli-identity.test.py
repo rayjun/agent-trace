@@ -82,6 +82,31 @@ class SessionCLIIdentity(unittest.TestCase):
         self.assertIn('session   prefix-tail', result.stdout)
         self.assertIn('tokens    in 7  out 1', result.stdout)
 
+    def test_partial_session_id_prefers_latest_activity_instant(self):
+        older, newer, untimed = 'a-history-tail', 'b-history-tail', 'c-history-tail'
+        for sid, tokens in ((older, 7), (newer, 17), (untimed, 70)):
+            self.add_session(sid, 'hermes', tokens)
+        conn = self.store._conn()
+        older_end = '2026-11-14T02:00:01.123456+02:00'
+        newer_end = '2026-11-13T19:00:01.123457-05:00'
+        conn.execute('UPDATE spans SET end_ts=? WHERE session_id=?', (older_end, older))
+        for start, end, other, expected, tokens in (
+            ('2026-11-13T19:00:00-05:00', newer_end, None, newer, 17),
+            (newer_end, 'invalid', 'unknown', newer, 17),
+            ('2026-11-13T19:00:00-05:00', '2026-11-13T19:00:01.123456-05:00',
+             None, older, 7),
+        ):
+            with self.subTest(end=end):
+                conn.execute('UPDATE spans SET start_ts=?, end_ts=? WHERE session_id=?',
+                             (other, other, untimed))
+                conn.execute('UPDATE spans SET start_ts=?, end_ts=? WHERE session_id=?',
+                             (start, end, newer))
+                conn.commit()
+                result = self.run_cli('history-tail', '--agent', 'hermes')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines()[0], f'session   {expected}')
+                self.assertIn(f'tokens    in {tokens}  out 1', result.stdout)
+
     def test_missing_agent_namespace_does_not_fall_back(self):
         self.add_session('hermes-only', 'hermes', 7)
         result = self.run_cli('hermes-only', '--agent', 'codex')

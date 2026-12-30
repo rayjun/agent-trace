@@ -1030,7 +1030,7 @@ def _fmt_ms(ms: int | None) -> str:
 
 def cmd_session(args) -> int:
     """Per-turn timing for one conversation, from the index."""
-    from core.query import session_detail
+    from core.query import _register_instant_us, session_detail
     from core.storage.indexer import Indexer
     from core.storage.sqlite_store import TraceStore
     from server.main import platform_dir
@@ -1051,16 +1051,18 @@ def cmd_session(args) -> int:
                       (args.session_id,) + namespace_params)
     sid = exact["session_id"] if exact else None
     if sid is None:
-        like = store.query(
-            "SELECT session_id, MAX(COALESCE(end_ts, start_ts)) AS last"
+        _register_instant_us(store)
+        like = store.one(
+            "SELECT session_id, MAX(COALESCE(trace_instant_us(end_ts),"
+            " trace_instant_us(start_ts))) AS last_us"
             " FROM spans WHERE session_id LIKE ?" + namespace +
-            " GROUP BY session_id ORDER BY last DESC LIMIT 2",
+            " GROUP BY session_id ORDER BY last_us DESC, session_id LIMIT 1",
             (f"%{args.session_id}%",) + namespace_params)
         if not like:
             print(f"no session matching {args.session_id!r}", file=sys.stderr)
             store.close()
             return 1
-        sid = like[0]["session_id"]
+        sid = like["session_id"]
 
     try:
         detail = session_detail(store, sid, agent=agent)
