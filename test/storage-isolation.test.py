@@ -47,6 +47,28 @@ class Isolation(unittest.TestCase):
         self.store = TraceStore(self.base / "index.db")
         self.addCleanup(lambda: self.store.close())
 
+    def test_projected_duration_preserves_exact_milliseconds(self):
+        cases = (
+            ("cross-midnight", "2026-11-11T23:59:59.995Z", "2026-11-12T00:00:00.996Z", 1001),
+            ("two-seconds", TS, "2026-11-12T00:00:02.002Z", 2002),
+            ("clock-skew", END, TS, 0),
+        )
+        for session, start, end, _ in cases:
+            self.assertTrue(self.store.ingest({**span(session=session), "ts": start}))
+            self.assertTrue(self.store.ingest({**span(session=session, end=True), "ts": end}))
+        self.store.refresh_projections()
+        for session, start, end, elapsed in cases:
+            with self.subTest(session=session):
+                trace = query.get_trace(self.store, "shared", agent="a", session=session)
+                assert trace is not None
+                self.assertEqual({s["span_id"]: (s["start"], s["end"], s["duration_ms"])
+                                  for s in trace["spans"]},
+                                 {sid: (start, end, elapsed) for sid in ("child", "shared")})
+                detail = query.session_detail(self.store, session, agent="a")
+                assert detail is not None
+                self.assertEqual(detail["turns"][0]["duration_ms"], elapsed)
+                self.assertEqual(detail["turns"][0]["active_ms"], elapsed)
+
     def test_unreadable_source_does_not_block_healthy_tail(self):
         directory = self.base / "traces"
         directory.mkdir()

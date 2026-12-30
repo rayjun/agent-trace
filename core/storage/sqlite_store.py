@@ -29,7 +29,7 @@ import json
 import sqlite3
 import threading
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator, cast
 
@@ -335,7 +335,7 @@ def _duration_ms(start: str | None, end: str | None) -> int | None:
     a, b = _parse_ts(start), _parse_ts(end)
     if a is None or b is None:
         return None
-    return max(0, int((b - a).total_seconds() * 1000))
+    return max(0, (b - a) // timedelta(milliseconds=1))
 
 
 class TraceStore:
