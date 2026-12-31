@@ -318,6 +318,38 @@ class WorkReviewTests(unittest.TestCase):
         for text in ["codex / work", "Turn: ` turn `", "unverified self-report", "call-1", "pytest -q"]:
             self.assertIn(text, brief)
 
+    def test_conclusion_skips_empty_capture_without_leaving_the_turn(self):
+        def capture(minute, content, *, message=False, agent="codex", trace="turn", ended=True):
+            body = {} if content is None else {"content": content}
+            row = CanonicalEvent(
+                type="event" if message else ("span_end" if ended else "span_start"),
+                adapter_id=agent, session_id="work", trace_id=trace,
+                ts=f"2026-11-19T10:{minute:02}:00.000Z",
+                event={"name": "assistant_message", "attributes": body} if message else None,
+                span_id=None if message else f"model-{minute}",
+                span=None if message else {"kind": "llm", "name": "model",
+                                           "status": "ok" if ended else "running", "output": body},
+            )
+            self.assertTrue(self.store.ingest(row.to_dict()), self.store.invalid)
+
+        capture(1, "prior turn answer", trace="prior")
+        capture(2, "Recorded model answer")
+        capture(3, None)  # Tool-only response.
+        capture(4, " \t\n\r")
+        capture(5, "unfinished response", ended=False)
+        capture(6, "different adapter answer", agent="pi")
+        self.store.refresh_projections()
+        with self.subTest(source="model output"):
+            self.assertEqual(self.review()["conclusion"], "Recorded model answer")
+
+        capture(7, "Older assistant answer", message=True)
+        capture(8, "  Final assistant answer  ", message=True)
+        capture(9, "", message=True)
+        capture(10, "\n \t", message=True)
+        capture(11, None, message=True)
+        self.store.refresh_projections()
+        self.assertEqual(self.review()["conclusion"], "  Final assistant answer  ")
+
     def test_cli_gate_and_machine_readable_handoff(self):
         self.add(code=1, output="1 failed")
         env = dict(os.environ, AGENTTRACE_DB=str(self.store.path))

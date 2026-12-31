@@ -319,8 +319,9 @@ def _session_review(store: TraceStore, session_id: str, *,
         events = store.query(
             "SELECT substr(json_extract(payload,?),1,2400) AS text FROM events"
             " WHERE adapter_id=? AND session_id=? AND trace_id=? AND type='event'"
-            " AND json_extract(payload,'$.event.name')=? ORDER BY ts "
-            + ("ASC,rowid ASC LIMIT 50" if key == "task" else "DESC,rowid DESC LIMIT 1"),
+            " AND json_extract(payload,'$.event.name')=?"
+            + (" ORDER BY ts ASC,rowid ASC LIMIT 50" if key == "task" else
+               " AND trim(text,char(9,10,11,12,13,32)) <> '' ORDER BY ts DESC,rowid DESC LIMIT 1"),
             ("$.event.attributes." + field, *params, name))
         for event in events:
             text = _text(event["text"])
@@ -331,8 +332,9 @@ def _session_review(store: TraceStore, session_id: str, *,
                 break
     if not result["conclusion"]:
         response = store.one(
-            "SELECT substr(json_extract(output_json,'$.content'),1,2400) FROM spans"
+            "SELECT substr(json_extract(output_json,'$.content'),1,2400) AS text FROM spans"
             " WHERE adapter_id=? AND session_id=? AND trace_id=? AND kind='llm' AND ended=1"
+            " AND trim(text,char(9,10,11,12,13,32)) <> ''"
             " ORDER BY end_ts DESC,rowid DESC LIMIT 1", params)
         if response:
             result["conclusion"] = _text(response[0])
