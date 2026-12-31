@@ -350,6 +350,33 @@ class WorkReviewTests(unittest.TestCase):
         self.store.refresh_projections()
         self.assertEqual(self.review()["conclusion"], "  Final assistant answer  ")
 
+    def test_model_conclusion_uses_completion_instant_before_capture_order(self):
+        for minute, name, content in (
+            (1, "older", "Older model answer"),
+            (2, "latest-first", "First capture at the latest instant"),
+            (3, "latest-second", "Latest model answer"),
+            (4, "untimed", "Answer with no usable completion time"),
+        ):
+            row = CanonicalEvent(
+                type="span_end", adapter_id="codex", session_id="work", trace_id="turn",
+                span_id=name, ts=f"2026-11-19T10:{minute:02}:00.000Z",
+                span={"kind": "llm", "name": "model", "status": "ok", "output": {"content": content}},
+            )
+            self.assertTrue(self.store.ingest(row.to_dict()), self.store.invalid)
+        self.store.refresh_projections()
+        conn = self.store._conn()
+        conn.executemany("UPDATE spans SET end_ts = ? WHERE span_id = ?", (
+            ("2026-11-19T11:00:00.000001+01:00", "older"),
+            ("2026-11-19T10:00:00.000002Z", "latest-first"),
+            ("2026-11-19T05:00:00.000002-05:00", "latest-second"),
+            (None, "untimed"),
+        ))
+        conn.commit()
+        self.assertEqual(self.review()["conclusion"], "Latest model answer")
+        conn.execute("UPDATE spans SET end_ts = ? WHERE span_id = ?", ("invalid", "untimed"))
+        conn.commit()
+        self.assertEqual(self.review()["conclusion"], "Latest model answer")
+
     def test_cli_gate_and_machine_readable_handoff(self):
         self.add(code=1, output="1 failed")
         env = dict(os.environ, AGENTTRACE_DB=str(self.store.path))

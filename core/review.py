@@ -335,7 +335,7 @@ def _session_review(store: TraceStore, session_id: str, *,
             "SELECT substr(json_extract(output_json,'$.content'),1,2400) AS text FROM spans"
             " WHERE adapter_id=? AND session_id=? AND trace_id=? AND kind='llm' AND ended=1"
             " AND trim(text,char(9,10,11,12,13,32)) <> ''"
-            " ORDER BY end_ts DESC,rowid DESC LIMIT 1", params)
+            " ORDER BY trace_instant_us(end_ts) DESC,rowid DESC LIMIT 1", params)
         if response:
             result["conclusion"] = _text(response[0])
     checks: dict[str, dict[str, Any]] = {}
