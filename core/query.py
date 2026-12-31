@@ -737,7 +737,7 @@ def overview(store: TraceStore) -> dict[str, Any]:
         " GROUP BY adapter_id, session_id, trace_id)) AS traces, COUNT(*) AS spans,"
         " SUM(status IN ('error','interrupted','cancelled')"
         "     AND synthetic = 0) AS errors,"
-        " SUM(ended = 0) AS unclosed,"
+        " SUM(ended = 0 AND synthetic = 0) AS unclosed,"
         " COALESCE(SUM(input_tokens),0) AS in_tok,"
         " COALESCE(SUM(output_tokens),0) AS out_tok,"
         " COALESCE(SUM(cache_read_tokens),0) AS cache_tok"
@@ -819,7 +819,7 @@ def list_adapters(store: TraceStore, *,
     _register_trace_time_key(store)
     observed = {}
     for row in store.query(
-        "SELECT adapter_id, COUNT(*) AS spans, SUM(ended = 0) AS unclosed,"
+        "SELECT adapter_id, COUNT(*) AS spans, SUM(ended = 0 AND synthetic = 0) AS unclosed,"
         " MAX(trace_time_key(end_ts, start_ts)) AS last_key"
         " FROM spans GROUP BY adapter_id"
     ):

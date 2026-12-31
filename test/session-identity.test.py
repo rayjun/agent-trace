@@ -272,6 +272,27 @@ class SessionIdentity(unittest.TestCase):
         self.assertEqual(observed["codex"], {
             "adapter_id": "codex", "spans": 1, "unclosed": 1, "last_activity": None})
 
+    def test_open_span_totals_count_only_observed_spans(self):
+        self.span(agent="hermes", trace="derived", span="derived", kind="task",
+                  synthetic=1, ended=0, status="running", end_ts=None)
+        self.span(agent="hermes", trace="derived", span="closed", parent_span_id="derived")
+        self.span(agent="pi", trace="native", span="native", kind="task",
+                  ended=0, status="running", end_ts=None)
+        self.store.refresh_projections()
+
+        with self.subTest(endpoint="overview"):
+            status, body = self.get("/api/overview")
+            self.assertEqual(status, 200)
+            self.assertEqual((body["traces"], body["spans"], body["unclosed"]), (2, 3, 1))
+        with self.subTest(endpoint="adapters"):
+            status, body = self.get("/api/adapters")
+            self.assertEqual(status, 200)
+            observed = {row["adapter_id"]: row["observed"] for row in body["adapters"]}
+            self.assertEqual(observed["hermes"], {
+                "adapter_id": "hermes", "spans": 2, "unclosed": 0, "last_activity": TS})
+            self.assertEqual(observed["pi"], {
+                "adapter_id": "pi", "spans": 1, "unclosed": 1, "last_activity": TS})
+
     def test_session_percentiles_distinguish_missing_and_zero_durations(self):
         self.session()
         for i in range(3):
