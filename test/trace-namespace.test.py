@@ -213,6 +213,33 @@ class NamespaceTests(unittest.TestCase):
         self.assertEqual(span['input'], 'a-payload')
         self.assertFalse(span['duration_suspect'])
 
+    def test_trace_workspace_preserves_empty_session_namespace(self):
+        ts = '2026-11-12T00:00:00.000Z'
+        base = dict(v=2, ts=ts, observed_at=ts)
+        for suffix, session in (('empty', ''), ('absent', None)):
+            self.assertTrue(self.store.ingest(dict(
+                base, type='span_start', event_id='start-' + suffix, adapter_id='a',
+                session_id=session, trace_id='a', span_id='own', span={'kind': 'llm', 'name': 'own'},
+            )))
+        workspace = {'cwd': '/synthetic/checkout', 'git': {'root': '/synthetic/checkout'}}
+        for suffix, adapter, session, resource in (
+            ('foreign-adapter', 'b', '', {'git': {'root': '/synthetic/foreign-adapter'}}),
+            ('foreign-session', 'a', 'other', {'git': {'root': '/synthetic/foreign-session'}}),
+            ('sessionless', 'a', None, {'git': {'root': '/synthetic/sessionless'}}),
+            ('own', 'a', '', workspace),
+        ):
+            self.assertTrue(self.store.ingest(dict(
+                base, type='event', event_id='session-start-' + suffix, adapter_id=adapter,
+                session_id=session, trace_id=None, event={'name': 'session_start'}, resource=resource,
+            )))
+        for selector, session, expected in (('session=', '', workspace), ('sessionless=1', None, None)):
+            with self.subTest(selector=selector):
+                status, trace = self.get('/api/traces/a?agent=a&' + selector)
+                self.assertEqual(status, 200)
+                self.assertEqual(trace['session_id'], session)
+                self.assertEqual(trace['events'], [])
+                self.assertEqual(trace['workspace'], expected)
+
     def test_resume_gap_flags_compare_actual_instants_in_trace_and_span_views(self):
         for span, begin, finish in (
             ('inside', '2026-11-12T08:00:00.1+08:00', '2026-11-12T00:00:02Z'),

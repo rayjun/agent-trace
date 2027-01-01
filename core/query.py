@@ -386,7 +386,7 @@ def _session_workspace(store: TraceStore, session_id: str | None,
     for an adapter that records one there.
     """
     candidates = [r for r in own if isinstance(r, dict)]
-    if session_id:
+    if session_id is not None:
         for row in store.query(
                 "SELECT payload FROM events WHERE session_id = ? AND adapter_id = ?"
                 ' AND payload LIKE \'%"resource"%\' LIMIT 20', (session_id, adapter)):
