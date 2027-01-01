@@ -341,12 +341,12 @@ def get_trace(store: TraceStore, trace_id: str, *,
                  if s["status"] in ("error", "interrupted", "cancelled")
                  and not s["synthetic"])
     unclosed = sum(1 for s in spans if not s["ended"] and not s["synthetic"])
-    # Summing with `or 0` per span turns "no adapter captured usage" into a
-    # confident 0, which downstream turns into a token budget that passes and
-    # a cost of zero. Report None when NO span has any token figure.
-    has_usage = any(t is not None for s in spans
-                    for t in (s["tokens"]["input"], s["tokens"]["output"],
-                              s["tokens"]["cache_read"]))
+    # Each usage component is independently optional. In particular, cache
+    # telemetry does not establish that input or output usage was measured.
+    token_totals: dict[str, int | None] = {}
+    for key in ("input", "output", "cache_read"):
+        values = [s["tokens"][key] for s in spans if s["tokens"][key] is not None]
+        token_totals[key] = sum(values) if values else None
     # The workspace belongs to the SESSION, and the adapter records it on a
     # session-level event (the only cheap place: once per session, not per
     # span). Looking only at this trace's spans therefore found nothing on every
@@ -364,14 +364,7 @@ def get_trace(store: TraceStore, trace_id: str, *,
         "end": last_ts,
         "duration_ms": (max(0, last_us - first_us) // 1000
                         if first_us is not None and last_us is not None else None),
-        "tokens": {
-            "input": (sum(s["tokens"]["input"] or 0 for s in spans)
-                      if has_usage else None),
-            "output": (sum(s["tokens"]["output"] or 0 for s in spans)
-                       if has_usage else None),
-            "cache_read": (sum(s["tokens"]["cache_read"] or 0 for s in spans)
-                           if has_usage else None),
-        },
+        "tokens": token_totals,
         "spans": spans,
         "events": events,
     }

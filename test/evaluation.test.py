@@ -191,6 +191,47 @@ score = bud.evaluate(Example("e", "d", {}, budget_limits), measured)
 check("budget: measured zeros satisfy complete limits",
       score.passed and score.score == 1.0 and score.confidence == 1.0)
 
+# Run the evaluator on real projections: zero and missing are distinct even
+# when a different component was captured. Keep fixtures out of the main dataset.
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp)
+    fixtures = (
+        ("input-only", {"input_tokens": 3}, {"input": 6, "output": None, "cache_read": None}, 0.0),
+        ("output-only", {"output_tokens": 3}, {"input": None, "output": 6, "cache_read": None}, 0.0),
+        ("cache-only", {"cache_read_tokens": 3}, {"input": None, "output": None, "cache_read": 6}, 0.0),
+        ("measured-zero", {"input_tokens": 0, "output_tokens": 0},
+         {"input": 0, "output": 0, "cache_read": None}, 1.0),
+    )
+    records = []
+    for session, usage, _, _ in fixtures:
+        for i in range(2):
+            call = {"session_id": session, "turn_id": "budget-turn", "request_id": f"call-{i}"}
+            records.extend([v1("llm_request", 2 * i, **call),
+                            v1("llm_response", 2 * i + 1, response={"usage": usage}, **call)])
+    (path / "budget.jsonl").write_text("\n".join(map(json.dumps, records)) + "\n", encoding="utf-8")
+    budget_store = TraceStore(path / "budget.db")
+    try:
+        Indexer(budget_store, [path]).scan_once()
+        details = [get_trace(budget_store, row["trace_id"])
+                   for row in list_traces(budget_store)["traces"]]
+        check("budget: four distinct traces projected", len(details) == len(fixtures))
+        for session, _, totals, confidence in fixtures:
+            trace = next(t for t in details if t and t["session_id"] == session)
+            check(f"budget: {session} preserves measured totals", trace["tokens"] == totals,
+                  str(trace["tokens"]))
+            result = bud.evaluate(Example("e", "d", {}, {"max_tokens": 6}), TraceView(trace))
+            check(f"budget: {session} needs both components for a pass",
+                  result.confidence == confidence and result.passed == (confidence == 1.0),
+                  str(result.to_dict()))
+            if session in ("input-only", "output-only"):
+                breach = bud.evaluate(Example("e", "d", {}, {"max_tokens": 5}), TraceView(trace))
+                check(f"budget: {session} lower bound can prove a breach",
+                      not breach.passed and breach.confidence == 1.0
+                      and "recorded tokens (lower bound): 6 (limit 5)" in breach.evidence,
+                      str(breach.to_dict()))
+    finally:
+        budget_store.close()
+
 # --- trajectory evaluators ---------------------------------------------------
 rl = get_evaluator("traj:retry_loops")
 sb_rl = rl.evaluate(example, view_b)

@@ -141,7 +141,7 @@ class Budget:
 
     evaluator_id = "det:budget"
     kind = _KIND
-    version = "2"
+    version = "3"
     description = "trace stayed within declared budgets"
 
     def evaluate(self, example: Example, trace: TraceView) -> Score:
@@ -153,15 +153,18 @@ class Budget:
                            expected["max_tool_calls"]))
         if expected.get("max_tokens") is not None:
             tokens = trace.trace["tokens"]
-            if tokens["input"] is None and tokens["output"] is None:
-                # "not captured" is not "zero": an adapter that recorded no
-                # usage would otherwise pass a token budget with full
-                # confidence, which is a fabricated verdict.
+            input_tokens, output_tokens = tokens["input"], tokens["output"]
+            limit = expected["max_tokens"]
+            if input_tokens is None and output_tokens is None:
                 skipped.append("tokens: not captured by this adapter")
+            elif input_tokens is None or output_tokens is None:
+                # A partial count can prove a breach, but never a pass.
+                missing = "input" if input_tokens is None else "output"
+                skipped.append(f"tokens: {missing} not captured by this adapter")
+                checks.append(("recorded tokens (lower bound)",
+                               (input_tokens or 0) + (output_tokens or 0), limit))
             else:
-                checks.append(("tokens",
-                               (tokens["input"] or 0) + (tokens["output"] or 0),
-                               expected["max_tokens"]))
+                checks.append(("tokens", input_tokens + output_tokens, limit))
         if expected.get("max_duration_ms") is not None:
             duration = trace.trace.get("duration_ms")
             if duration is None:
