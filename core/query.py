@@ -624,7 +624,7 @@ def session_detail(store: TraceStore, session_id: str, *,
             last, last_us = end, upper
         trace_id = row["trace_id"]
         children = store.query(
-            "SELECT kind, name, status, duration_ms, model,"
+            "SELECT kind, name, status, duration_ms, model, synthetic, ended,"
             "       input_tokens, output_tokens, cache_read_tokens,"
             "       COALESCE(trace_instant_us(start_ts), trace_instant_us(end_ts)) AS child_start"
             " FROM spans WHERE trace_id = ? AND span_id != ?"
@@ -632,8 +632,11 @@ def session_detail(store: TraceStore, session_id: str, *,
             " ORDER BY child_start IS NULL, child_start, rowid",
             (trace_id, row["span_id"], session_id, adapter))
         kinds = sorted({c["kind"] for c in children})
-        errors = sum(1 for c in children
-                     if c["status"] in ("error", "interrupted", "cancelled"))
+        observed = [c for c in children if not c["synthetic"]]
+        if not row["synthetic"]:
+            observed.append(row)
+        errors = sum(c["status"] in ("error", "interrupted", "cancelled") for c in observed)
+        unclosed = sum(not c["ended"] for c in observed)
         child_models = [c["model"] for c in children if c["model"]]
         # The work of this turn: its spans' own durations. Bounded by reality in
         # a way the span's start-end difference is not (a resume gap between a
@@ -646,7 +649,7 @@ def session_detail(store: TraceStore, session_id: str, *,
             "end": row["end_ts"],
             "duration_ms": row["duration_ms"],
             "active_ms": active,
-            "status": row["status"] if row["ended"] else "incomplete",
+            "status": _trace_status(errors, unclosed),
             "spans": len(children),
             "kinds": kinds,
             "errors": errors,

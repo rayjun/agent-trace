@@ -293,6 +293,42 @@ class SessionIdentity(unittest.TestCase):
             self.assertEqual(observed["pi"], {
                 "adapter_id": "pi", "spans": 1, "unclosed": 1, "last_activity": TS})
 
+    def test_session_turn_status_matches_observed_trace_status(self):
+        self.session()
+        for trace, synthetic, root_ended, root_status, child_status in (
+            ("derived-closed", 1, 0, "running", "ok"),
+            ("derived-open", 1, 1, "ok", "running"),
+            ("derived-failed", 1, 1, "ok", "error"),
+            ("native-child-open", 0, 1, "ok", "running"),
+            ("native-root-failed", 0, 1, "error", "ok"),
+            ("native-failure-before-close", 0, 0, "running", "error"),
+        ):
+            self.span(trace=trace, span=trace, kind="task", synthetic=synthetic,
+                      ended=root_ended, status=root_status, end_ts=TS if root_ended else None)
+            self.span(trace=trace, span="child", parent_span_id=trace, status=child_status,
+                      ended=int(child_status != "running"),
+                      end_ts=None if child_status == "running" else TS)
+        self.store.refresh_projections()
+
+        status, detail = self.get("/api/sessions/same?agent=a")
+        self.assertEqual(status, 200)
+        self.assertEqual(detail["turn_count"], 6)
+        turns = {turn["trace_id"]: (turn["status"], turn["errors"]) for turn in detail["turns"]}
+        self.assertEqual(turns, {
+            "derived-closed": ("ok", 0),
+            "derived-open": ("incomplete", 0),
+            "derived-failed": ("error", 1),
+            "native-child-open": ("incomplete", 0),
+            "native-root-failed": ("error", 1),
+            "native-failure-before-close": ("error", 1),
+        })
+        self.assertEqual(detail["errors"], 3)
+        status, metrics = self.get("/api/sessions/same/metrics?agent=a")
+        self.assertEqual(status, 200)
+        self.assertEqual(metrics["errors"], detail["errors"])
+        self.assertEqual({row["trace_id"]: row["status"] for row in metrics["recent_traces"]},
+                         {trace: result[0] for trace, result in turns.items()})
+
     def test_session_percentiles_distinguish_missing_and_zero_durations(self):
         self.session()
         for i in range(3):
