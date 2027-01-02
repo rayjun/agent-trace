@@ -428,6 +428,13 @@ class RepositoryUITests(unittest.IsolatedAsyncioTestCase):
                                 herdr_target=PaneReview(root, pane, "codex", None, "fixture-terminal") if pane else None,
                                 continue_task=True)
 
+            def detail_contains(app: TraceApp, text: str) -> bool:
+                screen = app.screen
+                if not isinstance(screen, RepositoryScreen):
+                    return False
+                detail = next(iter(screen.query(TextArea)), None)
+                return detail is not None and detail.is_mounted and text in detail.text
+
             with patch("tui_repository.task_source", return_value=None):
                 app = make_app("w99:p1")
                 async with app.run_test(size=(92, 30)) as pilot:
@@ -440,18 +447,15 @@ class RepositoryUITests(unittest.IsolatedAsyncioTestCase):
                     await pilot.press("j")
                     app.screen.query_one("#task-goal", Input).value = "Fix the example and then rerun the test"
                     await pilot.press("enter")
-                    await wait_for(pilot, lambda: isinstance(app.screen, RepositoryScreen)
-                                   and "rerun the test" in app.screen.query_one(TextArea).text)
+                    await wait_for(pilot, lambda: detail_contains(app, "rerun the test"))
                     await pilot.press("escape")
                 self.assertEqual(record_check(store, root, "test", [])["state"], "failed")
 
                 app = make_app("w99:p2")
                 async with app.run_test(size=(92, 30)) as pilot:
-                    await wait_for(pilot, lambda: isinstance(app.screen, RepositoryScreen)
-                                   and "rerun the test" in app.screen.query_one(TextArea).text)
+                    await wait_for(pilot, lambda: detail_contains(app, "rerun the test"))
                     await pilot.click("#repo-next")
-                    await wait_for(pilot, lambda: isinstance(app.screen, RepositoryScreen)
-                                   and "repair needed" in app.screen.query_one(TextArea).text)
+                    await wait_for(pilot, lambda: detail_contains(app, "repair needed"))
                     screen = app.screen
                     self.assertEqual(screen.review["task"]["pane_id"], "w99:p1")
                     self.assertIn("Repair example validation", str(screen.query_one("#repo-task", Static).render()))
@@ -474,14 +478,12 @@ class RepositoryUITests(unittest.IsolatedAsyncioTestCase):
                                  "Repair example validation")
                 app = make_app(None)
                 async with app.run_test(size=(92, 30)) as pilot:
-                    await wait_for(pilot, lambda: isinstance(app.screen, RepositoryScreen)
-                                   and "rerun the test" in app.screen.query_one(TextArea).text)
+                    await wait_for(pilot, lambda: detail_contains(app, "rerun the test"))
                     await pilot.press("c", "z")
                     self.assertIsInstance(app.screen, ArchiveTaskDialog)
                     self.assertIn("Required checks passed", app.screen.summary)
                     await pilot.click("#archive-confirm")
-                    await wait_for(pilot, lambda: isinstance(app.screen, RepositoryScreen)
-                                   and "Task archived" in app.screen.query_one(TextArea).text)
+                    await wait_for(pilot, lambda: detail_contains(app, "Task archived"))
                     self.assertIsNone(app.screen.review["task"])
                     self.assertIn("Required checks passed", app.screen.query_one(TextArea).text)
                     await pilot.click("#repo-next")
