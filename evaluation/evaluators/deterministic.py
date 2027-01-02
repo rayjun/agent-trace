@@ -54,7 +54,7 @@ class ClaimedVsActual:
 
     evaluator_id = "det:claimed_vs_actual"
     kind = _KIND
-    version = "3"
+    version = "4"
     description = "final message's success claim agrees with the last test run"
 
     def evaluate(self, example: Example, trace: TraceView) -> Score:
@@ -107,7 +107,7 @@ class OutputContains:
 
     evaluator_id = "det:output_contains"
     kind = _KIND
-    version = "1"
+    version = "2"
     description = "final message contains/omits expected substrings"
 
     def evaluate(self, example: Example, trace: TraceView) -> Score:

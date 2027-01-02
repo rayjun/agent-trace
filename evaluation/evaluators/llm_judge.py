@@ -66,7 +66,7 @@ Judge whether the task was completed. Answer with ONLY a JSON object:
 class TaskCompletionJudge:
     evaluator_id = "judge:task_completion"
     kind = _KIND
-    version = "3"
+    version = "4"
     description = "an LLM judges task completion from the trace summary"
 
     def __init__(self, config: dict | None = None) -> None:

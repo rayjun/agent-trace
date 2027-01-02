@@ -13,6 +13,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from core.query import _instant_us
+
 
 @dataclass
 class Example:
@@ -139,18 +141,25 @@ class TraceView:
         return None
 
     def final_message(self) -> str:
-        """The last thing the agent said: assistant_message event, else the
-        last llm span's content."""
+        """Last nonblank assistant message, else the latest completed model output."""
         for e in reversed(self.events):
             if e.get("name") == "assistant_message":
-                content = (e.get("attributes") or {}).get("content")
-                if content:
-                    return str(content)
+                content = str((e.get("attributes") or {}).get("content") or "")
+                if content.strip():
+                    return content
+        latest = ""
+        latest_key = (False, 0)
         for s in reversed(self.llm_spans):
-            content = (s.get("output") or {}).get("content")
-            if content:
-                return str(content)
-        return ""
+            if not s.get("ended"):
+                continue
+            content = str((s.get("output") or {}).get("content") or "")
+            if not content.strip():
+                continue
+            instant = _instant_us(s.get("end"))
+            key = (instant is not None, instant or 0)
+            if not latest or key > latest_key:
+                latest, latest_key = content, key
+        return latest
 
     def claims_success(self) -> bool | None:
         msg = self.final_message()

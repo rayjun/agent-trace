@@ -33,6 +33,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from core.query import get_trace  # noqa: E402
+from core.schema.model import CanonicalEvent  # noqa: E402
 from core.storage.indexer import Indexer  # noqa: E402
 from core.storage.sqlite_store import TraceStore  # noqa: E402
 from evaluation import datasets as ds  # noqa: E402
@@ -558,6 +559,74 @@ def check_unmeasured_test_outcomes() -> None:
 
 check_unmeasured_test_outcomes()
 
+def check_final_message_selection() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        capture_store = TraceStore(Path(tmp) / "capture.db")
+        try:
+            def record(minute: int, span_id: str | None, content: str | None,
+                       *, ended: bool = True) -> None:
+                body = {} if content is None else {"content": content}
+                event = CanonicalEvent(
+                    type="event" if span_id is None else ("span_end" if ended else "span_start"),
+                    adapter_id="hermes", session_id="s1", trace_id="answer",
+                    ts=TS % minute, span_id=span_id,
+                    event={"name": "assistant_message", "attributes": body} if span_id is None else None,
+                    span=None if span_id is None else {"kind": "llm", "name": "model",
+                                                      "status": "ok" if ended else "running",
+                                                      **({"output": body} if body else {})},
+                )
+                assert capture_store.ingest(event.to_dict()), capture_store.invalid
+
+            def view() -> TraceView:
+                trace = get_trace(capture_store, "answer")
+                assert trace is not None
+                return TraceView(trace)
+
+            for minute, span_id, content in (
+                (1, "latest-first", "First answer at latest completion"),
+                (2, "latest-second", "  Recorded model answer  "),
+                (3, "older", "Later launch, earlier completion"),
+                (4, "untimed", "Answer without a valid completion time"),
+                (5, "tool-only", None),
+                (6, "blank", " \t\r\n"),
+            ):
+                record(minute, span_id, None, ended=False)
+                record(minute + 10, span_id, content)
+            record(17, "unfinished", "Unfinished model answer", ended=False)
+            capture_store.refresh_projections()
+            conn = capture_store._conn()
+            conn.executemany("UPDATE spans SET end_ts=? WHERE span_id=?", (
+                ("2026-10-17T10:20:00.000002Z", "latest-first"),
+                ("2026-10-17T05:20:00.000002-05:00", "latest-second"),
+                ("2026-10-17T11:20:00.000001+01:00", "older"),
+                ("invalid", "untimed"),
+                ("2026-10-17T10:21:00.000Z", "tool-only"),
+                ("2026-10-17T10:21:00.000Z", "blank"),
+            ))
+            conn.commit()
+            fallback = view()
+            check("final message uses the latest completed nonblank model output",
+                  fallback.final_message() == "  Recorded model answer  ", repr(fallback.final_message()))
+            expected = Example("answer", "d", {}, {"contains": ["Recorded model answer"]})
+            score = get_evaluator("det:output_contains").evaluate(expected, fallback)
+            check("output evaluator scores the selected model answer", score.passed, str(score.evidence))
+
+            record(19, None, " \t\r\n")
+            check("blank assistant message falls back to the recorded model answer",
+                  view().final_message() == "  Recorded model answer  ")
+            record(20, None, "Earlier assistant answer")
+            record(21, None, "  Recorded assistant answer  ")
+            record(22, None, " \t\r\n")
+            record(23, None, None)
+            explicit = view()
+            check("nonblank assistant message takes precedence over model output",
+                  explicit.final_message() == "  Recorded assistant answer  ", repr(explicit.final_message()))
+        finally:
+            capture_store.close()
+
+
+check_final_message_selection()
+
 # --- datasets -----------------------------------------------------------------
 d = ds.create_dataset(store, "coding-tasks", "regression set")
 exa = ds.from_trace(store, d["dataset_id"], trace_a["trace_id"],
@@ -583,7 +652,7 @@ eval_ids = ["det:tests_pass", "det:claimed_vs_actual", "traj:retry_loops",
 e1 = ex.create_experiment(store, "gpt-4o run", d["dataset_id"], eval_ids,
                           {"model": "gpt-4o"})
 check("experiment pins evaluator versions",
-      e1["evaluator_ids"] == {"det:tests_pass": "3", "det:claimed_vs_actual": "3",
+      e1["evaluator_ids"] == {"det:tests_pass": "3", "det:claimed_vs_actual": "4",
                               "traj:retry_loops": "1", "traj:error_recovery": "1"})
 s1 = ex.run_experiment(store, e1["experiment_id"])
 check("auto-attach via source_trace_id: both examples scored",
